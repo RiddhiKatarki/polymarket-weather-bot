@@ -137,13 +137,15 @@ For each open position, every 15 minutes:
 |---|---|---|
 | `MAX_BET_PER_MARKET` | 5 | Per-order notional ceiling |
 | `MAX_POSITION_PER_MARKET` | 25 | Total exposure per market |
-| `DAILY_LOSS_STOP` | 40 | Halts new BUYs once realized P&L today ≤ -40 |
-| `MAX_CONCURRENT_MARKETS` | 35 | Distinct markets held simultaneously |
+| `DAILY_LOSS_STOP` | 20 | Halts new BUYs once realized P&L today ≤ -20 |
+| `MAX_CONCURRENT_MARKETS` | 5 | Distinct markets held simultaneously |
 | `MIN_PRICE` / `MAX_PRICE` | 0.05 / 0.99 | Skip near-resolved markets |
 | `MIN_ORDER_SIZE` | 5 | PM minimum shares |
 | `MAX_SLIPPAGE` | 0.05 | Reject fills 5¢ worse than intended |
 
-Defaults tuned for a **$200-250 bankroll** with 30-40 concurrent positions.
+Defaults tuned for a **$50 bankroll**. Scale `MAX_CONCURRENT_MARKETS`,
+`MAX_POSITION_PER_MARKET`, and `DAILY_LOSS_STOP` proportionally when
+increasing bankroll (e.g. 4× for a $200 bankroll: 35 / 100 / 80).
 
 ### Strategy economics (honest assessment)
 
