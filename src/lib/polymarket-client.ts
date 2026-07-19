@@ -31,7 +31,7 @@ export interface PostedOrder {
   orderId?: string;
   response?: OrderResponse;
   error?: string;
-  errorKind?: "insufficient_balance" | "allowance" | "rate_limit" | "min_size" | "market_closed" | "geo_block" | "unknown";
+  errorKind?: "insufficient_balance" | "allowance" | "rate_limit" | "min_size" | "market_closed" | "geo_block" | "wrong_signature_type" | "unknown";
 }
 
 let cachedSignerClient: ClobClient | null = null;
@@ -214,6 +214,9 @@ function classifyError(msg: string): PostedOrder["errorKind"] {
   if (l.includes("closed") || l.includes("not found") || l.includes("invalid")) return "market_closed";
   if (l.includes("restricted") || l.includes("geo") || l.includes("region") || l.includes("403")) {
     return "geo_block";
+  }
+  if (l.includes("maker address not allowed") || l.includes("deposit wallet flow")) {
+    return "wrong_signature_type";
   }
   return "unknown";
 }

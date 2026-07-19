@@ -81,6 +81,7 @@ npm run build
 
 - **`EOA_PRIVATE_KEY`** — your wallet's private key (the one you log into Polymarket with). Controls both your EOA on Polygon.
 - **`POLYMARKET_FUNDER`** — your Polymarket "Profile Address" (proxy wallet). Find it at https://polymarket.com/profile. USDC for trading lives here.
+- **`POLYMARKET_SIGNATURE_TYPE`** — `1` (default) for browser-wallet login (MetaMask/Coinbase). The EOA signs on behalf of the Polymarket proxy wallet. Use `0` only if you trade directly from an EOA without a Polymarket proxy (rare).
 
 ### Wallet funding
 

@@ -310,6 +310,14 @@ async function runScan(): Promise<void> {
           skipReason = "geo_block";
           break;
         }
+        if (result.errorKind === "wrong_signature_type") {
+          cycleLog(
+            cycleId,
+            `⚠ WRONG SIGNATURE TYPE: set POLYMARKET_SIGNATURE_TYPE=1 in .env for Polymarket proxy wallets (standard browser-wallet login). Stopping cycle.`,
+          );
+          skipReason = "wrong_signature_type";
+          break;
+        }
         if (result.errorKind === "rate_limit") {
           cycleLog(cycleId, `rate-limited — backing off for 5s`);
           await sleep(5_000);
