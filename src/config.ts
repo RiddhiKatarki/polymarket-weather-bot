@@ -1,0 +1,96 @@
+import dotenv from "dotenv";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(__dirname, "../.env") });
+
+function required(name: string): string {
+  const v = process.env[name];
+  if (!v || v.trim() === "") {
+    throw new Error(`Missing required env var: ${name}`);
+  }
+  return v.trim();
+}
+
+function num(name: string, fallback: number): number {
+  const v = process.env[name];
+  if (v === undefined || v === null || v.trim() === "") return fallback;
+  const n = Number(v);
+  if (!Number.isFinite(n)) throw new Error(`Env var ${name} must be a number, got: ${v}`);
+  return n;
+}
+
+function bool(name: string, fallback: boolean): boolean {
+  const v = process.env[name];
+  if (v === undefined || v === null || v.trim() === "") return fallback;
+  return v.trim().toLowerCase() === "true" || v.trim() === "1";
+}
+
+export interface Config {
+  eoaPrivateKey: string;
+  polymarketFunder: string;
+  polymarketSignatureType: number;
+  polymarketHost: string;
+  polymarketChainId: number;
+  strategy: {
+    maxHoursToResolution: number;
+    takeProfitPrice: number;
+    minBalanceUsd: number;
+  };
+  risk: {
+    maxBetPerMarket: number;
+    maxPositionPerMarket: number;
+    dailyLossStop: number;
+    maxConcurrentMarkets: number;
+    minPrice: number;
+    maxPrice: number;
+    minOrderSize: number;
+    maxSlippage: number;
+  };
+  dryRun: boolean;
+}
+
+let cached: Config | null = null;
+
+export function loadConfig(opts: { allowPartial?: boolean } = {}): Config {
+  if (cached) return cached;
+
+  const partial = opts.allowPartial ?? false;
+
+  const need = <T>(parse: () => T): T => {
+    try {
+      return parse();
+    } catch (e) {
+      if (partial) return undefined as unknown as T;
+      throw e;
+    }
+  };
+
+  const config: Config = {
+    eoaPrivateKey: need(() => required("EOA_PRIVATE_KEY")),
+    polymarketFunder: need(() => required("POLYMARKET_FUNDER")),
+    polymarketSignatureType: num("POLYMARKET_SIGNATURE_TYPE", 0),
+    polymarketHost: process.env.POLYMARKET_HOST?.trim() || "https://clob.polymarket.com",
+    polymarketChainId: num("POLYMARKET_CHAIN_ID", 137),
+    strategy: {
+      maxHoursToResolution: num("MAX_HOURS_TO_RESOLUTION", 72),
+      takeProfitPrice: num("TAKE_PROFIT_PRICE", 0.99),
+      minBalanceUsd: num("MIN_BALANCE_USD", 5),
+    },
+    risk: {
+      maxBetPerMarket: num("MAX_BET_PER_MARKET", 5),
+      maxPositionPerMarket: num("MAX_POSITION_PER_MARKET", 25),
+      dailyLossStop: num("DAILY_LOSS_STOP", 20),
+      maxConcurrentMarkets: num("MAX_CONCURRENT_MARKETS", 5),
+      minPrice: num("MIN_PRICE", 0.05),
+      maxPrice: num("MAX_PRICE", 0.99),
+      minOrderSize: num("MIN_ORDER_SIZE", 5),
+      maxSlippage: num("MAX_SLIPPAGE", 0.02),
+    },
+    dryRun: bool("DRY_RUN", true),
+  };
+
+  cached = config;
+  return config;
+}

@@ -1,0 +1,29 @@
+{
+  "name": "polymarket-bot",
+  "version": "0.2.0",
+  "description": "Polymarket weather-market trading bot. NO-only on highest-temperature markets.",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "clean": "rm -rf dist",
+    "scan": "node dist/scan.js",
+    "scan:dry": "DRY_RUN=true node dist/scan.js",
+    "monitor": "node dist/monitor.js",
+    "monitor:dry": "DRY_RUN=true node dist/monitor.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@polymarket/clob-client-v2": "^1.1.0",
+    "dotenv": "^16.4.5",
+    "undici": "^8.7.0",
+    "viem": "^2.55.2"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "typescript": "^5.4.0"
+  }
+}

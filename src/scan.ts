@@ -1,0 +1,399 @@
+import crypto from "node:crypto";
+import { loadConfig } from "./config.js";
+import { setupProxy } from "./lib/proxy.js";
+import { cycleLog, log } from "./lib/logger.js";
+import {
+  loadHealth,
+  loadPositions,
+  saveHealth,
+  savePositions,
+  type HealthState,
+} from "./lib/state.js";
+import {
+  ensureAllowance,
+  ensureAuthenticated,
+  getUsdcBalance,
+  postLimitOrder,
+  type OrderIntent,
+} from "./lib/polymarket-client.js";
+import { fetchWeatherMarkets } from "./fetch-markets.js";
+import { runStrategy } from "./strategy.js";
+import {
+  evaluateWithConcurrency,
+  rejectOnSlippage,
+  simulateFillPrice,
+} from "./lib/risk.js";
+import { getOrderBook } from "./lib/polymarket-client.js";
+
+function genCycleId(): string {
+  return crypto.randomBytes(4).toString("hex");
+}
+
+async function runScan(): Promise<void> {
+  const config = loadConfig();
+  const cycleId = genCycleId();
+  const startedAt = new Date().toISOString();
+
+  const proxy = setupProxy();
+  if (proxy.active) {
+    cycleLog(cycleId, `routing all HTTP through proxy`, { proxyUrl: proxy.proxyUrl });
+  }
+
+  cycleLog(cycleId, `scan starting — dryRun=${config.dryRun}`);
+  cycleLog(cycleId, "risk caps", config.risk);
+  cycleLog(cycleId, "strategy params", config.strategy);
+
+  const health = loadHealth();
+  let marketsConsidered = 0;
+  let candidateCount = 0;
+  let ordersIntended = 0;
+  let ordersPosted = 0;
+  let skipReason: string | undefined;
+
+  try {
+    // ── 1. Authenticate + balance pre-flight ─────────────────────────────
+    let pmClient = null;
+    let balanceUsd: number | undefined;
+    try {
+      // Geo pre-check: avoid burning an API call if region is blocked.
+      try {
+        const geoResp = await fetch("https://polymarket.com/api/geoblock", {
+          signal: AbortSignal.timeout(5_000),
+        });
+        if (geoResp.ok) {
+          const geo = (await geoResp.json()) as { blocked?: boolean; country?: string; region?: string };
+          if (geo.blocked) {
+            cycleLog(
+              cycleId,
+              `⚠ GEO-BLOCKED — Polymarket reports this IP is in ${geo.country} (${geo.region}). New orders not allowed from this region. Skipping cycle.`,
+              geo,
+            );
+            skipReason = `geo_blocked_${geo.country}`;
+            const health2 = loadHealth();
+            health2.lastScanAt = new Date().toISOString();
+            health2.lastScanStatus = "error";
+            health2.lastScanSkipReason = skipReason;
+            saveHealth(health2);
+            return;
+          }
+          cycleLog(cycleId, `geo OK`, geo);
+        }
+      } catch (e) {
+        cycleLog(cycleId, `geo pre-check failed (continuing)`, {
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+
+      pmClient = await ensureAuthenticated(
+        config.eoaPrivateKey,
+        config.polymarketHost,
+        config.polymarketChainId,
+        config.polymarketSignatureType,
+        config.polymarketFunder,
+      );
+      const bal = await getUsdcBalance(pmClient, config.polymarketFunder);
+      balanceUsd = bal?.usdc;
+      cycleLog(cycleId, `Polymarket USDC balance: $${balanceUsd?.toFixed(2) ?? "?"}`, {
+        allowanceOk: bal?.allowanceOk,
+      });
+
+      if (bal && !bal.allowanceOk && bal.usdc > 0) {
+        cycleLog(cycleId, "allowance not set — calling ensureAllowance…");
+        await ensureAllowance(pmClient);
+      }
+
+      const minBalance = config.strategy.minBalanceUsd;
+      if (balanceUsd !== undefined && balanceUsd < minBalance) {
+        skipReason = `insufficient_balance_${balanceUsd.toFixed(2)}_below_${minBalance}`;
+        cycleLog(
+          cycleId,
+          `⚠ BALANCE LOW: $${balanceUsd.toFixed(2)} < $${minBalance} — skipping BUY cycle`,
+        );
+        // Still do the scan + log intents, just skip the actual posting.
+      }
+    } catch (e) {
+      cycleLog(cycleId, "polymarket auth failed", {
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+
+    // ── 2. Fetch market data ──────────────────────────────────────────────
+    const fetched = await fetchWeatherMarkets();
+    marketsConsidered = fetched.totalParsed;
+
+    // ── 3. Strategy ─────────────────────────────────────────────────────────
+    const positions = loadPositions();
+    const strat = await runStrategy({
+      config,
+      markets: fetched.markets,
+      positions,
+      fetchedAt: fetched.fetchedAt,
+      now: new Date(),
+    });
+    candidateCount = strat.stats.tier1Confirmed;
+
+    cycleLog(cycleId, `strategy stats`, strat.stats);
+
+    // ── 4. Risk + execution ─────────────────────────────────────────────────
+    let availableUsdc = balanceUsd ?? Number.POSITIVE_INFINITY;
+
+    for (const intent of strat.intents) {
+      ordersIntended++;
+      const intentConditionId = intent.conditionId ?? "";
+
+      const decision = evaluateWithConcurrency(intent, positions, config);
+      if (!decision.allowed) {
+        cycleLog(cycleId, `intent rejected by risk`, {
+          tokenId: intent.tokenId,
+          reasons: decision.reasons,
+        });
+        continue;
+      }
+      const finalIntent: OrderIntent = decision.cappedIntent ?? intent;
+
+      // 4a. Slippage check against live book + price cap at PM's max (0.99)
+      let fillPrice = finalIntent.price;
+      const PM_MAX_PRICE = 0.99; // Polymarket rejects orders priced > 0.99
+      if (pmClient) {
+        try {
+          const book = await getOrderBook(pmClient, finalIntent.tokenId);
+          const sim = simulateFillPrice(book, finalIntent.side, finalIntent.size);
+          const slipCheck = rejectOnSlippage(finalIntent.price, sim, config);
+          if (slipCheck.reject) {
+            cycleLog(cycleId, `intent rejected by slippage check`, {
+              tokenId: finalIntent.tokenId,
+              reason: slipCheck.reason,
+            });
+            continue;
+          }
+          // Use the live best ask for the actual order (marketable GTC at ask)
+          if (finalIntent.side === "BUY" && book.asks.length > 0) {
+            const bestAsk = Number(book.asks[0].price);
+            if (Number.isFinite(bestAsk)) fillPrice = bestAsk;
+          }
+          // Hard cap: PM rejects any price > 0.99. If best ask is above that,
+          // there's no point submitting — the order can't fill. Skip.
+          if (fillPrice > PM_MAX_PRICE) {
+            cycleLog(cycleId, `intent rejected — best ask ${fillPrice} > PM max ${PM_MAX_PRICE}`, {
+              tokenId: finalIntent.tokenId,
+            });
+            continue;
+          }
+        } catch (e) {
+          cycleLog(cycleId, `book fetch failed — using strategy price`, {
+            tokenId: finalIntent.tokenId,
+            error: e instanceof Error ? e.message : String(e),
+          });
+        }
+      }
+      // Defensive: never submit above PM max even without a book fetch
+      if (fillPrice > PM_MAX_PRICE) fillPrice = PM_MAX_PRICE;
+
+      // 4b. Recompute size at live fill price, capped by remaining balance
+      const cappedByBet = Math.floor((config.risk.maxBetPerMarket / fillPrice) * 100) / 100;
+      let size = Math.max(finalIntent.size, cappedByBet);
+      size = Math.min(size, cappedByBet);
+      const notional = size * fillPrice;
+      if (notional > availableUsdc) {
+        size = Math.floor((availableUsdc / fillPrice) * 100) / 100;
+        cycleLog(cycleId, `size trimmed to fit remaining balance`, {
+          tokenId: finalIntent.tokenId,
+          newSize: size,
+          availableUsdc,
+        });
+        if (size < config.risk.minOrderSize) {
+          cycleLog(cycleId, `balance exhausted — size below minimum, stopping`, {
+            tokenId: finalIntent.tokenId,
+          });
+          break;
+        }
+      }
+
+      const liveIntent: OrderIntent = { ...finalIntent, price: fillPrice, size };
+
+      cycleLog(cycleId, `intent cleared`, {
+        tokenId: liveIntent.tokenId,
+        side: liveIntent.side,
+        price: liveIntent.price,
+        size: liveIntent.size,
+        notional: (liveIntent.price * liveIntent.size).toFixed(4),
+        capped: decision.capped,
+      });
+
+      // 4c. Dry-run shortcut
+      if (config.dryRun) {
+        cycleLog(cycleId, `DRY-RUN — would post order`, {
+          tokenId: liveIntent.tokenId,
+          side: liveIntent.side,
+          price: liveIntent.price,
+          size: liveIntent.size,
+        });
+        // Track in-memory so MAX_CONCURRENT_MARKETS is respected across
+        // multiple dry-run intents. Don't persist — dry-run shouldn't
+        // pollute state/positions.json.
+        positions.positions.push({
+          conditionId: intentConditionId,
+          marketId: "",
+          marketSlug: "",
+          eventSlug: "",
+          question: "",
+          tokenId: finalIntent.tokenId,
+          side: "NO",
+          entryPrice: liveIntent.price,
+          size: liveIntent.size,
+          cost: liveIntent.price * liveIntent.size,
+          tickSize: finalIntent.tickSize,
+          negRisk: finalIntent.negRisk ?? false,
+          openedAt: new Date().toISOString(),
+        });
+        continue;
+      }
+
+      if (!pmClient) {
+        cycleLog(cycleId, `no PM client — cannot post`, { tokenId: liveIntent.tokenId });
+        continue;
+      }
+
+      if (balanceUsd !== undefined && balanceUsd < config.strategy.minBalanceUsd) {
+        cycleLog(cycleId, `balance below MIN_BALANCE_USD — skipping post`, {
+          tokenId: liveIntent.tokenId,
+          balanceUsd,
+        });
+        continue;
+      }
+
+      // 4d. Post for real
+      const result = await postLimitOrder(pmClient, liveIntent);
+      if (result.ok) {
+        ordersPosted++;
+        availableUsdc -= liveIntent.price * liveIntent.size;
+
+        // Record the position
+        positions.positions.push({
+          conditionId: intentConditionId,
+          marketId: "",
+          marketSlug: "",
+          eventSlug: "",
+          question: "",
+          tokenId: finalIntent.tokenId,
+          side: "NO",
+          entryPrice: liveIntent.price,
+          size: liveIntent.size,
+          cost: liveIntent.price * liveIntent.size,
+          tickSize: finalIntent.tickSize,
+          negRisk: finalIntent.negRisk ?? false,
+          openedAt: new Date().toISOString(),
+          orderId: result.orderId,
+        });
+    if (!config.dryRun) savePositions(positions);
+
+        cycleLog(cycleId, `order POSTED`, {
+          orderId: result.orderId,
+          tokenId: liveIntent.tokenId,
+        });
+      } else {
+        cycleLog(cycleId, `order post FAILED`, {
+          tokenId: liveIntent.tokenId,
+          error: result.error,
+          errorKind: result.errorKind,
+        });
+        if (result.errorKind === "insufficient_balance") {
+          cycleLog(cycleId, `balance exhausted — stopping cycle`);
+          skipReason = "balance_exhausted";
+          break;
+        }
+        if (result.errorKind === "geo_block") {
+          cycleLog(
+            cycleId,
+            `⚠ GEO-BLOCK: Polymarket rejected the order from this region. Stopping cycle.`,
+          );
+          skipReason = "geo_block";
+          break;
+        }
+        if (result.errorKind === "rate_limit") {
+          cycleLog(cycleId, `rate-limited — backing off for 5s`);
+          await sleep(5_000);
+        }
+      }
+    }
+
+    if (!config.dryRun) savePositions(positions);
+
+    const status: HealthState["lastScanStatus"] = config.dryRun
+      ? "dry_run"
+      : skipReason === "balance_exhausted"
+      ? "balance_exhausted"
+      : "ok";
+
+    finalize(health, {
+      cycleId,
+      startedAt,
+      status,
+      marketsConsidered,
+      candidateCount,
+      ordersIntended,
+      ordersPosted,
+      balanceUsd,
+      skipReason,
+    });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    log.error(`[cycle ${cycleId}] fatal`, {
+      error: msg,
+      stack: e instanceof Error ? e.stack : undefined,
+    });
+    finalize(health, {
+      cycleId,
+      startedAt,
+      status: "error",
+      marketsConsidered,
+      candidateCount,
+      ordersIntended,
+      ordersPosted,
+      balanceUsd: undefined,
+      skipReason: msg,
+    });
+    process.exit(1);
+  }
+}
+
+function finalize(
+  health: HealthState,
+  args: {
+    cycleId: string;
+    startedAt: string;
+    status: HealthState["lastScanStatus"];
+    marketsConsidered: number;
+    candidateCount: number;
+    ordersIntended: number;
+    ordersPosted: number;
+    balanceUsd?: number;
+    skipReason?: string;
+  },
+): void {
+  const endedAt = new Date().toISOString();
+  health.lastScanAt = endedAt;
+  health.lastScanStatus = args.status;
+  health.lastScanSkipReason = args.skipReason;
+  if (args.balanceUsd !== undefined) health.usdcBalance = args.balanceUsd;
+  saveHealth(health);
+
+  cycleLog(args.cycleId, `scan complete`, {
+    startedAt: args.startedAt,
+    endedAt,
+    status: args.status,
+    marketsConsidered: args.marketsConsidered,
+    candidateCount: args.candidateCount,
+    ordersIntended: args.ordersIntended,
+    ordersPosted: args.ordersPosted,
+  });
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+runScan().catch((e) => {
+  log.error("uncaught", { error: e instanceof Error ? e.message : String(e) });
+  process.exit(1);
+});

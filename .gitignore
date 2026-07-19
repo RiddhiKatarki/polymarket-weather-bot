@@ -1,0 +1,12 @@
+# Secrets / state — never commit
+.env
+state/
+logs/
+dist/
+node_modules/
+
+# Misc
+*.log
+.DS_Store
+.vscode/
+.idea/

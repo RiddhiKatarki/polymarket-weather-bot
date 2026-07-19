@@ -1,0 +1,181 @@
+import type { Config } from "../config.js";
+import type { OrderIntent } from "./polymarket-client.js";
+import type { PositionsState } from "./state.js";
+import { log } from "./logger.js";
+
+export interface RiskDecision {
+  allowed: boolean;
+  reasons: string[];
+  capped: boolean;
+  cappedIntent?: OrderIntent;
+}
+
+/**
+ * Evaluates a single intended order against all configured risk caps.
+ * Returns the decision and (if applicable) a capped version of the intent.
+ */
+export function evaluateIntent(
+  intent: OrderIntent,
+  state: PositionsState,
+  config: Config,
+): RiskDecision {
+  const r = config.risk;
+  const reasons: string[] = [];
+
+  // 1. Price band
+  if (intent.price < r.minPrice || intent.price > r.maxPrice) {
+    reasons.push(
+      `price ${intent.price} outside band [${r.minPrice}, ${r.maxPrice}]`,
+    );
+  }
+
+  // 2. Min order size
+  if (intent.size < r.minOrderSize) {
+    reasons.push(`size ${intent.size} below min ${r.minOrderSize}`);
+  }
+
+  // 3. Per-bet cap — also determines the capped size we'd allow.
+  const notional = intent.price * intent.size;
+  let cappedSize = intent.size;
+  if (notional > r.maxBetPerMarket) {
+    cappedSize = Math.floor((r.maxBetPerMarket / intent.price) * 100) / 100;
+    if (cappedSize < r.minOrderSize) {
+      reasons.push(
+        `capped size ${cappedSize} fell below min ${r.minOrderSize} (notional ${notional} > ${r.maxBetPerMarket})`,
+      );
+    }
+  }
+
+  // 4. Per-market position cap (BUY only — existing position + new notional)
+  if (intent.side === "BUY") {
+    const existing = state.positions
+      .filter((p) => p.tokenId === intent.tokenId)
+      .reduce((sum, p) => sum + p.cost, 0);
+    const newNotional = intent.price * cappedSize;
+    if (existing + newNotional > r.maxPositionPerMarket) {
+      const remaining = Math.max(0, r.maxPositionPerMarket - existing);
+      const roomSize = Math.floor((remaining / intent.price) * 100) / 100;
+      if (roomSize >= r.minOrderSize) {
+        cappedSize = roomSize;
+      } else {
+        reasons.push(
+          `position cap reached: existing $${existing.toFixed(2)} + new $${newNotional.toFixed(2)} > $${r.maxPositionPerMarket}`,
+        );
+      }
+    }
+  }
+
+  // 5. Daily loss stop — once realized P&L today is below -stop, no new buys.
+  if (intent.side === "BUY" && state.realizedPnlToday <= -r.dailyLossStop) {
+    reasons.push(
+      `daily loss stop hit: realizedPnlToday ${state.realizedPnlToday} <= -${r.dailyLossStop}`,
+    );
+  }
+
+  if (reasons.length > 0) {
+    return { allowed: false, reasons, capped: false };
+  }
+
+  const capped = cappedSize < intent.size;
+  return {
+    allowed: true,
+    reasons: [],
+    capped,
+    cappedIntent: capped ? { ...intent, size: cappedSize } : intent,
+  };
+}
+
+/**
+ * Enforces maxConcurrentMarkets: if we already hold positions in N markets and
+ * a new BUY would open an (N+1)th, reject it.
+ */
+export function enforceConcurrentMarkets(
+  intent: OrderIntent,
+  state: PositionsState,
+  config: Config,
+): RiskDecision {
+  if (intent.side !== "BUY") return { allowed: true, reasons: [], capped: false };
+  const heldMarkets = new Set(state.positions.map((p) => p.conditionId));
+  if (heldMarkets.size >= config.risk.maxConcurrentMarkets) {
+    // If this token belongs to a market we already hold, allow; else reject.
+    // The strategy layer should attach conditionId so we can check; otherwise reject.
+    return {
+      allowed: false,
+      reasons: [
+        `maxConcurrentMarkets (${config.risk.maxConcurrentMarkets}) reached; need conditionId on intent to allow adds`,
+      ],
+      capped: false,
+    };
+  }
+  return { allowed: true, reasons: [], capped: false };
+}
+
+export interface RiskExtendedIntent extends OrderIntent {
+  conditionId?: string;
+}
+
+export function evaluateWithConcurrency(
+  intent: RiskExtendedIntent,
+  state: PositionsState,
+  config: Config,
+): RiskDecision {
+  if (intent.side === "BUY" && intent.conditionId) {
+    const heldMarkets = new Set(state.positions.map((p) => p.conditionId));
+    const alreadyHeld = heldMarkets.has(intent.conditionId);
+    if (!alreadyHeld && heldMarkets.size >= config.risk.maxConcurrentMarkets) {
+      return {
+        allowed: false,
+        reasons: [
+          `maxConcurrentMarkets (${config.risk.maxConcurrentMarkets}) reached; cannot open new market ${intent.conditionId}`,
+        ],
+        capped: false,
+      };
+    }
+  }
+  return evaluateIntent(intent, state, config);
+}
+
+/**
+ * Given an order book and an intended price, simulate what price we'd actually
+ * fill at (worst price across the size we need). Returns null if the book
+ * can't fill the size at all.
+ */
+export function simulateFillPrice(
+  book: { bids: { price: string; size: string }[]; asks: { price: string; size: string }[] },
+  side: "BUY" | "SELL",
+  size: number,
+): number | null {
+  const levels = side === "BUY" ? book.asks : book.bids;
+  let remaining = size;
+  let weightedSum = 0;
+  for (const lvl of levels) {
+    const p = Number(lvl.price);
+    const s = Number(lvl.size);
+    if (!Number.isFinite(p) || !Number.isFinite(s)) continue;
+    const take = Math.min(remaining, s);
+    weightedSum += p * take;
+    remaining -= take;
+    if (remaining <= 0) break;
+  }
+  if (remaining > 0) return null;
+  return weightedSum / size;
+}
+
+export function rejectOnSlippage(
+  intendedPrice: number,
+  simulatedFill: number | null,
+  config: Config,
+): { reject: boolean; reason?: string } {
+  if (simulatedFill === null) return { reject: true, reason: "book cannot fill size" };
+  const slip = Math.abs(simulatedFill - intendedPrice);
+  if (slip > config.risk.maxSlippage) {
+    log.warn("slippage exceeded", {
+      intendedPrice,
+      simulatedFill,
+      slip,
+      max: config.risk.maxSlippage,
+    });
+    return { reject: true, reason: `slippage ${slip.toFixed(4)} > ${config.risk.maxSlippage}` };
+  }
+  return { reject: false };
+}

@@ -1,0 +1,22 @@
+# Polymarket bot — two cron jobs
+#
+# Install with:
+#   crontab /root/polymarket-bot/crontab.txt
+# Or append to existing crontab:
+#   (crontab -l 2>/dev/null; cat /root/polymarket-bot/crontab.txt) | crontab -
+#
+# Requirements:
+#   - node at /usr/bin/node (verify with `which node`; adjust if different)
+#   - .env populated at /root/polymarket-bot/.env
+#   - First runs with DRY_RUN=true — confirm logs look right before going live.
+#   - flock prevents overlapping runs of the same job.
+
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+
+# Scan: every 2 hours — discover markets, place new BUY orders
+0 */2 * * * cd /root/polymarket-bot && flock -n /tmp/polymarket-scan.lock node dist/scan.js >> logs/cron-scan.log 2>&1
+
+# Monitor: every 15 minutes — check positions, FAK sell at bid when NO >= TAKE_PROFIT_PRICE
+*/15 * * * * cd /root/polymarket-bot && flock -n /tmp/polymarket-monitor.lock node dist/monitor.js >> logs/cron-monitor.log 2>&1
