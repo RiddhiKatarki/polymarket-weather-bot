@@ -71,7 +71,7 @@ export function loadConfig(opts: { allowPartial?: boolean } = {}): Config {
   const config: Config = {
     eoaPrivateKey: need(() => required("EOA_PRIVATE_KEY")),
     polymarketFunder: need(() => required("POLYMARKET_FUNDER")),
-    polymarketSignatureType: num("POLYMARKET_SIGNATURE_TYPE", 0),
+    polymarketSignatureType: num("POLYMARKET_SIGNATURE_TYPE", 3),
     polymarketHost: process.env.POLYMARKET_HOST?.trim() || "https://clob.polymarket.com",
     polymarketChainId: num("POLYMARKET_CHAIN_ID", 137),
     strategy: {

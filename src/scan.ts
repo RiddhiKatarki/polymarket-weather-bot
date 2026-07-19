@@ -313,7 +313,7 @@ async function runScan(): Promise<void> {
         if (result.errorKind === "wrong_signature_type") {
           cycleLog(
             cycleId,
-            `⚠ WRONG SIGNATURE TYPE: set POLYMARKET_SIGNATURE_TYPE=1 in .env for Polymarket proxy wallets (standard browser-wallet login). Stopping cycle.`,
+            `⚠ WRONG SIGNATURE TYPE: set POLYMARKET_SIGNATURE_TYPE=3 (POLY_1271 / deposit wallet) in .env. Use 1 only for older Polymarket Proxy wallets, 0 for raw EOA. Stopping cycle.`,
           );
           skipReason = "wrong_signature_type";
           break;

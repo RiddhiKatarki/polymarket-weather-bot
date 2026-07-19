@@ -80,8 +80,8 @@ npm run build
 ### Wallet credentials
 
 - **`EOA_PRIVATE_KEY`** — your wallet's private key (the one you log into Polymarket with). Controls both your EOA on Polygon.
-- **`POLYMARKET_FUNDER`** — your Polymarket "Profile Address" (proxy wallet). Find it at https://polymarket.com/profile. USDC for trading lives here.
-- **`POLYMARKET_SIGNATURE_TYPE`** — `1` (default) for browser-wallet login (MetaMask/Coinbase). The EOA signs on behalf of the Polymarket proxy wallet. Use `0` only if you trade directly from an EOA without a Polymarket proxy (rare).
+- **`POLYMARKET_FUNDER`** — your Polymarket "Profile Address" (proxy or deposit wallet). Find it at https://polymarket.com/profile. USDC/pUSD for trading lives here.
+- **`POLYMARKET_SIGNATURE_TYPE`** — `3` (default, `POLY_1271`) for **deposit wallets**, which is what every new Polymarket account uses since 2026. Use `1` only for older Polymarket Proxy wallets, `2` for Gnosis Safe wallets, `0` if you trade directly from an EOA (rare). If you see `maker address not allowed, please use the deposit wallet flow`, you need `3`.
 
 ### Wallet funding
 
