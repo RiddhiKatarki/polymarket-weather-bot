@@ -137,13 +137,27 @@ For each open position, every 15 minutes:
 |---|---|---|
 | `MAX_BET_PER_MARKET` | 5 | Per-order notional ceiling |
 | `MAX_POSITION_PER_MARKET` | 25 | Total exposure per market |
-| `DAILY_LOSS_STOP` | 20 | Halts new BUYs once realized P&L today ≤ -20 |
-| `MAX_CONCURRENT_MARKETS` | 5 | Distinct markets held simultaneously |
+| `DAILY_LOSS_STOP` | 40 | Halts new BUYs once realized P&L today ≤ -40 |
+| `MAX_CONCURRENT_MARKETS` | 35 | Distinct markets held simultaneously |
 | `MIN_PRICE` / `MAX_PRICE` | 0.05 / 0.99 | Skip near-resolved markets |
 | `MIN_ORDER_SIZE` | 5 | PM minimum shares |
 | `MAX_SLIPPAGE` | 0.05 | Reject fills 5¢ worse than intended |
 
-Defaults tuned for a **$50 bankroll** (initial deposit).
+Defaults tuned for a **$200-250 bankroll** with 30-40 concurrent positions.
+
+### Strategy economics (honest assessment)
+
+Reference dashboard backtested at **90-91% hit rate** across YES/NO/contrarian bets. This bot implements strict **NO-only** (per owner direction), which has unfavorable payoff geometry:
+- Win: +$0.01–0.10/share (~4% on cost)
+- Loss: -$0.90–0.99/share (-100% on cost)
+- **Break-even win rate: ~96%**
+
+The strategy filter (`ourProbYes ≤ 0.10` + `verdict contradicts`) is stricter than the dashboard's aggregate output, so 96%+ is plausible but unverified. First 50 live trades in `state/exits.json` are the go/no-go signal:
+- ≥ 97%: strategy works at scale, consider scaling bankroll further
+- 94-96%: marginal, expect small monthly loss net of VPS
+- < 94%: shut down — ensemble isn't reliable enough for NO-only
+
+Contrarian bets (where the actual backtested alpha lives — small losses, big wins) were explicitly excluded per owner direction. If economics force a revisit, contrarian is the path to positive expected value at 90% hit rate.
 
 ---
 

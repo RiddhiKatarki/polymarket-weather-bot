@@ -294,17 +294,17 @@ The same `HTTPS_PROXY` env var works with any HTTP proxy:
 
 ## Risk caps
 
-All configurable via env vars. Defaults tuned for a $50 bankroll:
+All configurable via env vars. Defaults tuned for a $200 bankroll:
 
 | Var | Default | Meaning |
 |---|---|---|
 | MAX_BET_PER_MARKET | 5 | Max notional per single order |
 | MAX_POSITION_PER_MARKET | 25 | Max total exposure per market |
-| DAILY_LOSS_STOP | 20 | Halts new BUYs once realized P&L today ≤ -stop |
-| MAX_CONCURRENT_MARKETS | 5 | Max distinct markets held at once |
-| MIN_PRICE / MAX_PRICE | 0.05 / 0.95 | Skip near-resolved markets |
+| DAILY_LOSS_STOP | 40 | Halts new BUYs once realized P&L today ≤ -stop |
+| MAX_CONCURRENT_MARKETS | 35 | Max distinct markets held at once |
+| MIN_PRICE / MAX_PRICE | 0.05 / 0.99 | Skip near-resolved markets |
 | MIN_ORDER_SIZE | 5 | Polymarket minimum shares |
-| MAX_SLIPPAGE | 0.02 | Reject fills 2¢ worse than intended |
+| MAX_SLIPPAGE | 0.05 | Reject fills 5¢ worse than intended |
 | MAX_HOURS_TO_RESOLUTION | 72 | Skip markets resolving too far out |
 | TAKE_PROFIT_PRICE | 0.99 | Sell when NO bid reaches this |
 | MIN_BALANCE_USD | 5 | Skip BUY cycle if USDC balance below this |
