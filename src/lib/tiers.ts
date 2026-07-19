@@ -10,36 +10,35 @@ export interface TierInput {
   ourProbabilityYes: number | null; // from ensemble, [0,1]
   verdict: "confirmed" | "contradicts" | "uncertain";
   threshold: Threshold;
+  /**
+   * Inclusive upper bound on noPrice for the tradeable band. Markets above
+   * this are skipped (no edge left / PM cap blocks fills). Default 0.97.
+   */
+  maxEntryPrice?: number;
 }
 
 /**
  * NO-only strategy:
  *   We BUY NO when ALL of the following hold:
- *     1. NO is heavily favored: noPrice ∈ [0.90, 0.99)
+ *     1. NO is in the tradeable band: noPrice ∈ [0.90, maxEntryPrice)
+ *        Default maxEntryPrice is 0.97. Markets priced higher cluster near
+ *        0.99-1.00 where slippage eats the edge and PM's hard cap at 0.99
+ *        blocks fills. Lower entries (0.90-0.97) have better economics AND
+ *        actual two-sided liquidity.
  *     2. Ensemble agrees YES is unlikely: ourProbabilityYes ≤ 0.10
- *     3. Verdict = "confirmed" (primary + ensemble agree within 2°C, and the
- *        forecast confirms the NO outcome)
- *
- * "Confirmed NO outcome" means: the forecast says the YES condition will NOT
- * occur. For a "highest temp >= X" question, that means forecast < X.
- * (computeVerdict returns "confirmed" when source satisfies the OP — so we
- * need to interpret carefully: for >=, confirmed means YES is likely. To get
- * NO confirmation, we want verdict to be "contradicts" — i.e. the forecast
- * contradicts YES.)
- *
- * To avoid this confusion, we reframe: the strategy wants to BUY NO when the
- * ensemble says YES is unlikely. That is captured by ourProbabilityYes ≤ 0.10.
- * The verdict is an additional sanity check on the primary forecast.
+ *     3. Verdict = "contradicts" (primary + ensemble agree within 2°C, and
+ *        the agreed forecast contradicts the YES outcome)
  */
 export function decideNOOnly(input: TierInput): TierDecision {
   const { noPrice, ourProbabilityYes, verdict, threshold } = input;
+  const maxEntry = input.maxEntryPrice ?? 0.97;
 
   // 1. NO must be in the tradeable band
   if (noPrice < 0.9) {
     return { action: "SKIP", reason: `noPrice ${noPrice.toFixed(3)} < 0.90` };
   }
-  if (noPrice >= 0.99) {
-    return { action: "SKIP", reason: `noPrice ${noPrice.toFixed(3)} >= 0.99 (no edge left)` };
+  if (noPrice >= maxEntry) {
+    return { action: "SKIP", reason: `noPrice ${noPrice.toFixed(3)} >= ${maxEntry} (strategy max entry)` };
   }
 
   // 2. Ensemble must agree YES is unlikely

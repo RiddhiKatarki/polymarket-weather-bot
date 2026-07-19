@@ -298,16 +298,30 @@ All configurable via env vars. Defaults tuned for a $50 bankroll:
 
 | Var | Default | Meaning |
 |---|---|---|
+| STRATEGY_MAX_ENTRY_PRICE | 0.97 | Skip NO candidates priced above this (PM caps fills at 0.99; entries above 0.97 have thin edge and ghost-ask liquidity) |
 | MAX_BET_PER_MARKET | 5 | Max notional per single order |
 | MAX_POSITION_PER_MARKET | 25 | Max total exposure per market |
 | DAILY_LOSS_STOP | 20 | Halts new BUYs once realized P&L today ≤ -stop |
 | MAX_CONCURRENT_MARKETS | 5 | Max distinct markets held at once |
-| MIN_PRICE / MAX_PRICE | 0.05 / 0.99 | Skip near-resolved markets |
+| MIN_PRICE / MAX_PRICE | 0.05 / 0.99 | Risk-layer price band (safety net below STRATEGY_MAX_ENTRY_PRICE) |
 | MIN_ORDER_SIZE | 5 | Polymarket minimum shares |
 | MAX_SLIPPAGE | 0.05 | Reject fills 5¢ worse than intended |
 | MAX_HOURS_TO_RESOLUTION | 72 | Skip markets resolving too far out |
 | TAKE_PROFIT_PRICE | 0.99 | Sell when NO bid reaches this |
 | MIN_BALANCE_USD | 5 | Skip BUY cycle if USDC balance below this |
+
+### Why STRATEGY_MAX_ENTRY_PRICE=0.97 (not 0.99)
+
+PM caps order prices at 0.99. NO candidates near resolution cluster at
+0.98–0.99 with best asks at 0.999 (above the cap, unfillable). Tightening
+the strategy band to 0.90–0.97 has two benefits:
+
+1. **Better economics** — at 0.95 entry, win = +5.3% vs 1% at 0.99 entry
+2. **Real liquidity** — markets in the 0.90–0.97 range have actual
+   two-sided books, not ghost asks at 0.999
+
+Trade-off: fewer candidates per scan (~1-3 instead of 7-15), but those
+candidates actually fill.
 
 ## Cron schedule
 

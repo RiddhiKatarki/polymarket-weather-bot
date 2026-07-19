@@ -106,7 +106,7 @@ A market must satisfy ALL of these to even be considered:
 
 A qualifying market triggers a BUY NO intent when ALL of these hold (in `decideNOOnly()`):
 
-1. **NO price in `[0.90, 0.99)`** — heavily favoring NO, with at least 1¢ of edge remaining
+1. **NO price in `[0.90, STRATEGY_MAX_ENTRY_PRICE)`** — default `STRATEGY_MAX_ENTRY_PRICE=0.97`. Markets above 0.97 cluster near PM's hard cap at 0.99, have ghost asks at 0.999, and offer <3% edge. Tighter band = better economics + real liquidity.
 2. **`our_probability_yes ≤ 0.10`** — ensemble says YES is very unlikely (≤10% of model members satisfy the YES condition)
 3. **Verdict = `"contradicts"`** — primary forecast and ensemble mean agree within 2°C AND that agreed forecast contradicts the YES outcome
 4. **Not already held** — bot doesn't add to existing positions in the same token
@@ -135,11 +135,12 @@ For each open position, every 15 minutes:
 
 | Cap | Default | Effect |
 |---|---|---|
+| `STRATEGY_MAX_ENTRY_PRICE` | 0.97 | Strategy-level upper bound on NO entry price (below PM's 0.99 cap) |
 | `MAX_BET_PER_MARKET` | 5 | Per-order notional ceiling |
 | `MAX_POSITION_PER_MARKET` | 25 | Total exposure per market |
 | `DAILY_LOSS_STOP` | 20 | Halts new BUYs once realized P&L today ≤ -20 |
 | `MAX_CONCURRENT_MARKETS` | 5 | Distinct markets held simultaneously |
-| `MIN_PRICE` / `MAX_PRICE` | 0.05 / 0.99 | Skip near-resolved markets |
+| `MIN_PRICE` / `MAX_PRICE` | 0.05 / 0.99 | Risk-layer safety net (post-strategy filter) |
 | `MIN_ORDER_SIZE` | 5 | PM minimum shares |
 | `MAX_SLIPPAGE` | 0.05 | Reject fills 5¢ worse than intended |
 

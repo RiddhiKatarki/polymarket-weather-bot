@@ -141,6 +141,7 @@ export async function runStrategy(ctx: StrategyContext): Promise<StrategyResult>
       ourProbabilityYes: ourProbYes,
       verdict,
       threshold,
+      maxEntryPrice: ctx.config.strategy.maxEntryPrice,
     });
 
     if (decision.action !== "BUY_NO") {

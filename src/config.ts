@@ -37,6 +37,7 @@ export interface Config {
     maxHoursToResolution: number;
     takeProfitPrice: number;
     minBalanceUsd: number;
+    maxEntryPrice: number;
   };
   risk: {
     maxBetPerMarket: number;
@@ -77,6 +78,7 @@ export function loadConfig(opts: { allowPartial?: boolean } = {}): Config {
       maxHoursToResolution: num("MAX_HOURS_TO_RESOLUTION", 72),
       takeProfitPrice: num("TAKE_PROFIT_PRICE", 0.99),
       minBalanceUsd: num("MIN_BALANCE_USD", 5),
+      maxEntryPrice: num("STRATEGY_MAX_ENTRY_PRICE", 0.97),
     },
     risk: {
       maxBetPerMarket: num("MAX_BET_PER_MARKET", 5),
