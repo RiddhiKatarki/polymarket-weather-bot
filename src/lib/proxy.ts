@@ -4,9 +4,12 @@ let initialized = false;
 
 /**
  * Initializes the global HTTP dispatcher to route all fetch() calls through
- * an HTTPS proxy when HTTPS_PROXY is set. Called once on app startup.
+ * an HTTP proxy when HTTPS_PROXY is set. Called once on app startup.
  *
- * Format: http://user:pass@host:port  (or http://host:port for unauthenticated)
+ * Supported format: http://user:pass@host:port  (or http://host:port for
+ * unauthenticated). For SOCKS-based VPN providers like Mullvad, run a local
+ * SOCKS-to-HTTP bridge (e.g. privoxy) and point HTTPS_PROXY at it — see the
+ * "Proxy Setup" section of the README for details.
  *
  * Affects:
  *   - All Polymarket API calls (clob.polymarket.com, gamma-api.polymarket.com)

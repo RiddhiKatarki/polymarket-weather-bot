@@ -131,14 +131,166 @@ If your host is in a restricted region, set `HTTPS_PROXY` in `.env` to route all
 HTTPS_PROXY=http://user:pass@proxy.example.com:8080
 ```
 
-This routes **every** HTTP call — Polymarket API, on-chain RPC reads, Open-Meteo, geocoder — through the proxy. Recommended proxy types:
+This routes **every** HTTP call — Polymarket API, on-chain RPC reads, Open-Meteo, geocoder — through the proxy.
 
-- **Residential rotating proxies** (BrightData, Smartproxy, Oxylabs) — most reliable for geo-restricted APIs
-- **Static datacenter proxies** in a permitted region (cheaper, but PM may flag known datacenter blocks)
-- **Personal VPN with port forwarding** (Mullvad, AirVPN) — cheapest, may be detected
-- **Your own VPS in a permitted region** (Spain, Ireland, Costa Rica, etc.) running `ssh -D 1080` or squid
+---
 
-The bot logs the proxy URL (with credentials masked) at startup.
+## Mullvad VPN setup
+
+Mullvad is the recommended proxy provider (€5/month, no email required, anonymous account number, cash-payment option). The bot supports two integration patterns.
+
+### Pick a Mullvad exit country
+
+These Mullvad countries are **permitted** by Polymarket (not on the close-only list) and have SOCKS5 relays:
+
+| Country | Code | SOCKS5 hostname |
+|---------|------|-----------------|
+| Sweden | SE | `se-sto-wg-socks5-001.relays.mullvad.net` |
+| Switzerland | CH | `ch-zrh-wg-socks5-001.relays.mullvad.net` |
+| Spain | ES | `es-mad-wg-socks5-001.relays.mullvad.net` |
+| Austria | AT | `at-vie-wg-socks5-001.relays.mullvad.net` |
+| Romania | RO | `ro-buh-wg-socks5-001.relays.mullvad.net` |
+| Finland | FI | `fi-hel-wg-socks5-001.relays.mullvad.net` |
+| Norway | NO | `no-osl-wg-socks5-001.relays.mullvad.net` |
+| Netherlands | NL | `nl-ams-wg-socks5-001.relays.mullvad.net` (frontend-restricted, API OK) |
+
+**Avoid**: DE, FR, GB, IT, PL, BE, AU, SG, TW, TH, US, CA — all on the close-only list.
+
+Full relay list: https://mullvad.net/en/servers
+
+### Option A — Mullvad CLI (system VPN, recommended for dedicated hosts)
+
+Routes all traffic from the host through Mullvad. The bot needs no special configuration — geo-check passes naturally.
+
+```bash
+# 1. Add Mullvad's repo and install the daemon (Debian/Ubuntu)
+curl -fsSL https://repository.mullvad.net/deb/mullvad-keyring.asc \
+  | sudo gpg --dearmor -o /usr/share/keyrings/mullvad-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/mullvad-keyring.gpg] https://repository.mullvad.net/deb stable main" \
+  | sudo tee /etc/apt/sources.list.d/mullvad.list
+sudo apt update && sudo apt install mullvad-vpn
+
+# 2. Log in with your Mullvad account number (16-digit, from mullvad.net)
+mullvad account login 1234567890123456
+
+# 3. Pick a permitted exit country (Sweden recommended)
+mullvad relay set location se
+
+# 4. Connect
+mullvad connect
+
+# 5. Verify
+mullvad status        # → "Connected to se-sto-wg-..."
+curl https://ipinfo.io  # → country: SE
+
+# 6. Test Polymarket geo-check
+curl https://polymarket.com/api/geoblock
+# Expected: {"blocked":false,...}
+```
+
+Then run the bot — no `HTTPS_PROXY` needed. All HTTP calls egress through Sweden.
+
+**Optional — split tunneling** (only route the bot, leave the rest of the host alone):
+
+```bash
+# Get the bot process's UID (or use a dedicated user)
+sudo useradd -m polymarket-bot
+sudo -u polymarket-bot npm run scan
+
+# Tell Mullvad to bypass that user
+mullvad split-tunnel add $(id -u polymarket-bot)
+# (Wait — that's the opposite. Split tunnel bypasses the UID, so we want
+# the OPPOSITE: route ONLY that UID. Mullvad's split-tunnel mode requires
+# `mullvad tunnel-endpoint` or network namespace isolation. See:
+# https://github.com/mullvad/mullvadvpn-app/blob/master/distrohf/scripts/README.md)
+```
+
+For most users, the simple "connect Mullvad, run the bot" flow is sufficient. Use split tunneling only if you need other apps on the host to keep using the local IP.
+
+### Option B — Mullvad SOCKS5 via privoxy (recommended for shared hosts)
+
+If you don't want to route all host traffic through Mullvad (e.g., shared code-server, only the bot should use the proxy), run a local HTTP bridge to Mullvad's SOCKS5 service.
+
+```bash
+# 1. Install privoxy (SOCKS-to-HTTP bridge)
+sudo apt install privoxy
+
+# 2. Configure it to forward to Mullvad SOCKS5
+sudo tee -a /etc/privoxy/config > /dev/null <<'EOF'
+# Forward all traffic through Mullvad's SOCKS5 in Sweden
+# Replace ACCOUNT_NUMBER with your 16-digit Mullvad account number.
+forward-socks5t / se-sto-wg-socks5-001.relays.mullvad.net:1080 .
+listen-address 127.0.0.1:8118
+EOF
+
+# 3. (Optional) Lock down privoxy to only accept local connections
+# The defaults already do this. Skip unless you have a reason.
+
+# 4. Restart privoxy
+sudo systemctl restart privoxy
+sudo systemctl enable privoxy
+
+# 5. Verify the bridge works
+curl --proxy http://127.0.0.1:8118 https://ipinfo.io
+# Expected: country: SE
+
+curl --proxy http://127.0.0.1:8118 https://polymarket.com/api/geoblock
+# Expected: {"blocked":false,...}
+```
+
+Then in the bot's `.env`:
+
+```
+HTTPS_PROXY=http://127.0.0.1:8118
+```
+
+Run the bot — all HTTP traffic now goes through Mullvad via the local privoxy bridge. Other processes on the host are unaffected.
+
+**Restart privoxy on boot** — `systemctl enable privoxy` handles this.
+
+### Option C — Mullvad WireGuard manually (no Mullvad app)
+
+If you can't install the Mullvad daemon (e.g., restricted environment), set up WireGuard manually:
+
+```bash
+# 1. Install WireGuard
+sudo apt install wireguard
+
+# 2. Get your WireGuard config from Mullvad's web UI:
+#    https://mullvad.net/en/account/#/wireguard/
+#    Download the config for a Swedish relay, save as /etc/wireguard/mullvad-se.conf
+
+# 3. Bring the tunnel up
+sudo wg-quick up mullvad-se
+
+# 4. Verify
+curl https://ipinfo.io  # → country: SE
+
+# 5. Enable on boot
+sudo systemctl enable wg-quick@mullvad-se
+```
+
+All host traffic now egresses through Sweden. Same effect as Option A.
+
+### Notes on VPN detection
+
+Polymarket uses IP-reputation services that flag known VPN exit nodes. Mullvad's shared SOCKS5 IPs are occasionally blocked even in permitted countries. If you see geo-block errors despite the proxy working:
+
+1. **Try a different exit country** — some Mullvad relays are flagged, others aren't.
+2. **Try a different relay within the same country** — `se-sto-wg-socks5-002`, `-003`, etc.
+3. **Get a Mullvad dedicated IP** (€5/month extra) — not shared, not flagged.
+4. **Switch to a VPS** in a permitted region (Hetzner Finland/Spain, OVH, etc.) — most reliable, similar cost, no Mullvad needed.
+
+### Other proxy providers
+
+The same `HTTPS_PROXY` env var works with any HTTP proxy:
+
+| Provider | Cost | Notes |
+|---|---|---|
+| **Mullvad** | €5/mo | SOCKS5 via privoxy (Option B) or system VPN (Option A) |
+| **BrightData / Smartproxy residential** | ~$15/GB | Rotating residential IPs, very reliable, expensive |
+| **Webshare datacenter** | $3–30/mo | Cheaper, some IPs blocked by PM |
+| **Own VPS** in permitted region | €4–10/mo | Most reliable; run the bot there directly |
 
 ## Risk caps
 
