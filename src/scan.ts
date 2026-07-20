@@ -154,7 +154,6 @@ async function runScan(): Promise<void> {
       // 4a. Slippage check against live book + price caps
       let fillPrice = finalIntent.price;
       const PM_MAX_PRICE = 0.99; // Polymarket rejects orders priced > 0.99
-      const STRATEGY_MAX = config.strategy.maxEntryPrice; // User-defined entry cap (e.g., 0.97)
       if (pmClient) {
         try {
           const book = await getOrderBook(pmClient, finalIntent.tokenId);
@@ -172,18 +171,8 @@ async function runScan(): Promise<void> {
             const bestAsk = Number(book.asks[0].price);
             if (Number.isFinite(bestAsk)) fillPrice = bestAsk;
           }
-          // Strategy cap: respect STRATEGY_MAX_ENTRY_PRICE on the ACTUAL fill price,
-          // not just the Gamma-reported price. If the live ask exceeds the strategy
-          // cap, skip — the edge is too thin regardless of what Gamma says.
-          if (fillPrice > STRATEGY_MAX) {
-            cycleLog(cycleId, `intent rejected — live ask ${fillPrice} > strategy max ${STRATEGY_MAX}`, {
-              tokenId: finalIntent.tokenId,
-              gammaPrice: finalIntent.price,
-              liveAsk: fillPrice,
-            });
-            continue;
-          }
-          // Hard cap: PM rejects any price > 0.99.
+          // Hard cap: PM rejects any price > 0.99. If best ask is above that,
+          // there's no point submitting — the order can't fill. Skip.
           if (fillPrice > PM_MAX_PRICE) {
             cycleLog(cycleId, `intent rejected — best ask ${fillPrice} > PM max ${PM_MAX_PRICE}`, {
               tokenId: finalIntent.tokenId,
@@ -197,13 +186,8 @@ async function runScan(): Promise<void> {
           });
         }
       }
-      // Defensive: never submit above strategy max even without a book fetch
-      if (fillPrice > STRATEGY_MAX) {
-        cycleLog(cycleId, `fillPrice ${fillPrice} > strategy max ${STRATEGY_MAX} — skipping`, {
-          tokenId: finalIntent.tokenId,
-        });
-        continue;
-      }
+      // Defensive: never submit above PM max even without a book fetch
+      if (fillPrice > PM_MAX_PRICE) fillPrice = PM_MAX_PRICE;
       // Defensive: never submit above PM max even without a book fetch
       if (fillPrice > PM_MAX_PRICE) fillPrice = PM_MAX_PRICE;
 
@@ -284,9 +268,33 @@ async function runScan(): Promise<void> {
       const result = await postLimitOrder(pmClient, liveIntent);
       if (result.ok) {
         ordersPosted++;
-        availableUsdc -= liveIntent.price * liveIntent.size;
 
-        // Record the position
+        // Extract ACTUAL fill price from the response, not our submitted limit.
+        // A GTC BUY at 0.99 can fill at 0.92 if the book has asks at 0.92.
+        // makingAmount = USDC spent, takingAmount = shares received (both 6 decimals).
+        // Actual price = makingAmount / takingAmount.
+        let actualFillPrice = liveIntent.price;
+        if (result.response?.makingAmount && result.response?.takingAmount) {
+          const made = Number(result.response.makingAmount);
+          const took = Number(result.response.takingAmount);
+          if (took > 0 && Number.isFinite(made) && Number.isFinite(took)) {
+            actualFillPrice = Math.round((made / took) * 10000) / 10000;
+          }
+        }
+        const actualCost = actualFillPrice * liveIntent.size;
+
+        availableUsdc -= actualCost;
+
+        cycleLog(cycleId, `order POSTED`, {
+          orderId: result.orderId,
+          tokenId: liveIntent.tokenId,
+          submittedPrice: liveIntent.price,
+          actualFillPrice,
+          size: liveIntent.size,
+          cost: actualCost.toFixed(4),
+        });
+
+        // Record the position with ACTUAL fill price
         positions.positions.push({
           conditionId: intentConditionId,
           marketId: "",
@@ -295,20 +303,15 @@ async function runScan(): Promise<void> {
           question: "",
           tokenId: finalIntent.tokenId,
           side: "NO",
-          entryPrice: liveIntent.price,
+          entryPrice: actualFillPrice,
           size: liveIntent.size,
-          cost: liveIntent.price * liveIntent.size,
+          cost: actualCost,
           tickSize: finalIntent.tickSize,
           negRisk: finalIntent.negRisk ?? false,
           openedAt: new Date().toISOString(),
           orderId: result.orderId,
         });
-    if (!config.dryRun) savePositions(positions);
-
-        cycleLog(cycleId, `order POSTED`, {
-          orderId: result.orderId,
-          tokenId: liveIntent.tokenId,
-        });
+        if (!config.dryRun) savePositions(positions);
       } else {
         cycleLog(cycleId, `order post FAILED`, {
           tokenId: liveIntent.tokenId,
