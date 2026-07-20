@@ -151,8 +151,9 @@ export async function fetchEnsemble(
  * Compute the probability that the YES outcome occurs, given ensemble members
  * and the threshold condition. Returns a value in [0, 1].
  *
- * For "highest temperature" markets, YES means "the high temp satisfied the
- * condition" (e.g. >= 95°F). Returns fraction of ensemble members satisfying.
+ * For threshold markets (>=, <=): fraction of members satisfying the condition.
+ * For bracket markets (==, between): fraction of members whose ROUNDED value
+ * falls within the bracket range (since Polymarket resolves on integer degrees).
  *
  * For NO-only trading, the bot wants this probability to be LOW (≤0.10).
  */
@@ -161,16 +162,25 @@ export function computeEnsembleProbability(
   thresholdValue: number,
   thresholdUnit: "F" | "C",
   op: ">=" | "<=" | "==" | "between",
+  bracketLo?: number,
+  bracketHi?: number,
 ): number {
-  const threshInEnsembleUnit = convertUnit(thresholdValue, thresholdUnit, ensemble.unit);
-  const band = 1.0;
-
   let satisfying = 0;
+
   for (const v of ensemble.members) {
-    if (op === ">=" && v >= threshInEnsembleUnit) satisfying++;
-    else if (op === "<=" && v <= threshInEnsembleUnit) satisfying++;
-    else if ((op === "==" || op === "between") && Math.abs(v - threshInEnsembleUnit) <= band) {
-      satisfying++;
+    if (op === ">=") {
+      if (v >= convertUnit(thresholdValue, thresholdUnit, ensemble.unit)) satisfying++;
+    } else if (op === "<=") {
+      if (v <= convertUnit(thresholdValue, thresholdUnit, ensemble.unit)) satisfying++;
+    } else if (op === "==") {
+      // Exact bracket (Celsius): round member to threshold unit, check equality
+      const memberInThreshUnit = convertUnit(v, ensemble.unit, thresholdUnit);
+      if (Math.round(memberInThreshUnit) === Math.round(thresholdValue)) satisfying++;
+    } else if (op === "between" && bracketLo !== undefined && bracketHi !== undefined) {
+      // Range bracket (Fahrenheit 2-degree): round member, check range
+      const memberInThreshUnit = convertUnit(v, ensemble.unit, thresholdUnit);
+      const rounded = Math.round(memberInThreshUnit);
+      if (rounded >= bracketLo && rounded <= bracketHi) satisfying++;
     }
   }
   return Math.round((satisfying / ensemble.members.length) * 10000) / 10000;
@@ -180,12 +190,20 @@ export function computeEnsembleProbability(
  * Given the primary forecast and the ensemble mean (in their native units),
  * check if they agree within MAX_SOURCE_DELTA_C. Returns 'confirmed',
  * 'contradicts', or 'uncertain'.
+ *
+ * For threshold markets (>=, <=): checks if the forecast satisfies the condition.
+ * For bracket markets (==, between): checks if the forecast's ROUNDED value
+ * falls within the bracket.
  */
 export function computeVerdict(
   primary: PrimaryForecast | null,
   ensemble: EnsembleData | null,
   thresholdC: number,
   op: ">=" | "<=" | "==" | "between",
+  bracketValue?: number,
+  bracketUnit?: "F" | "C",
+  bracketLo?: number,
+  bracketHi?: number,
 ): "confirmed" | "contradicts" | "uncertain" {
   if (!primary && !ensemble) return "uncertain";
 
@@ -201,13 +219,28 @@ export function computeVerdict(
   const unit: "F" | "C" = ensemble?.unit ?? primary?.unit ?? "C";
   if (source === null) return "uncertain";
   const sourceC = convertUnit(source, unit, "C");
-  const band = 1.0;
 
   if (op === ">=") return sourceC >= thresholdC ? "confirmed" : "contradicts";
   if (op === "<=") return sourceC <= thresholdC ? "confirmed" : "contradicts";
-  // Exact / between: confirmed only if clearly inside band; contradict if clearly outside
+
+  // For bracket markets (== and between), check the rounded value
+  if (op === "==" && bracketValue !== undefined && bracketUnit !== undefined) {
+    const sourceInBracketUnit = convertUnit(source, unit, bracketUnit);
+    const rounded = Math.round(sourceInBracketUnit);
+    if (rounded === Math.round(bracketValue)) return "confirmed";
+    return "contradicts";
+  }
+
+  if (op === "between" && bracketLo !== undefined && bracketHi !== undefined && bracketUnit !== undefined) {
+    const sourceInBracketUnit = convertUnit(source, unit, bracketUnit);
+    const rounded = Math.round(sourceInBracketUnit);
+    if (rounded >= bracketLo && rounded <= bracketHi) return "confirmed";
+    return "contradicts";
+  }
+
+  // Fallback for old-style "between" without explicit bounds
   const diff = Math.abs(sourceC - thresholdC);
-  if (diff <= band) return "uncertain";
+  if (diff <= 1.0) return "uncertain";
   return "contradicts";
 }
 

@@ -130,9 +130,20 @@ export async function runStrategy(ctx: StrategyContext): Promise<StrategyResult>
       threshold.value,
       threshold.unit,
       threshold.op,
+      threshold.bracketLo,
+      threshold.bracketHi,
     );
     const thresholdC = toCelsius(threshold.value, threshold.unit);
-    const verdict = computeVerdict(primary, ensemble, thresholdC, threshold.op);
+    const verdict = computeVerdict(
+      primary,
+      ensemble,
+      thresholdC,
+      threshold.op,
+      threshold.value,
+      threshold.unit,
+      threshold.bracketLo,
+      threshold.bracketHi,
+    );
 
     // 6. NO-only tier decision
     const decision = decideNOOnly({
