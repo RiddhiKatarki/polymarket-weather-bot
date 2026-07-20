@@ -18,6 +18,7 @@ import {
   postMarketSell,
 } from "./lib/polymarket-client.js";
 import { shouldTakeProfit } from "./lib/tiers.js";
+import { reconcilePositions } from "./lib/reconcile.js";
 
 function genCycleId(): string {
   return crypto.randomBytes(4).toString("hex");
@@ -48,7 +49,7 @@ async function runMonitor(): Promise<void> {
 
   if (positions.positions.length === 0) {
     cycleLog(cycleId, "no open positions — nothing to monitor");
-    finalizeMonitor(health, cycleId, startedAt, config.dryRun ? "dry_run" : "ok", 0, 0, undefined);
+    finalizeMonitor(health, cycleId, startedAt, config.dryRun ? "dry_run" : "ok", 0, 0, undefined, 0);
     return;
   }
 
@@ -69,12 +70,49 @@ async function runMonitor(): Promise<void> {
     cycleLog(cycleId, "polymarket auth failed", {
       error: e instanceof Error ? e.message : String(e),
     });
-    finalizeMonitor(health, cycleId, startedAt, "error", positions.positions.length, 0, undefined);
+    finalizeMonitor(health, cycleId, startedAt, "error", positions.positions.length, 0, undefined, 0);
     return;
   }
 
   let checked = 0;
   let exited = 0;
+  let resolved = 0;
+
+  // ── Reconciliation: check for resolved markets ──────────────────────
+  // Before monitoring for take-profit, check if any positions' markets
+  // have closed. Remove resolved positions and record their P&L.
+  try {
+    const reconResult = await reconcilePositions(positions.positions);
+    if (reconResult.resolved.length > 0) {
+      resolved = reconResult.resolved.length;
+      // Update positions to only include remaining (non-resolved)
+      positions.positions = reconResult.remaining;
+
+      // Update daily P&L tracking for resolved positions
+      for (const exit of reconResult.exits) {
+        positions.realizedPnlToday += exit.pnl;
+        const dayKey = new Date().toISOString().slice(0, 10);
+        positions.realizedPnlByDay[dayKey] = (positions.realizedPnlByDay[dayKey] ?? 0) + exit.pnl;
+      }
+
+      // Persist the cleaned-up positions immediately
+      if (!config.dryRun) savePositions(positions);
+
+      cycleLog(cycleId, `reconcile: ${resolved} resolved, ${positions.positions.length} remaining`);
+    }
+  } catch (e) {
+    cycleLog(cycleId, `reconcile: error (continuing to take-profit checks)`, {
+      error: e instanceof Error ? e.message : String(e),
+    });
+  }
+
+  // If all positions resolved, nothing left to monitor
+  if (positions.positions.length === 0) {
+    cycleLog(cycleId, "all positions resolved — nothing to monitor");
+    finalizeMonitor(health, cycleId, startedAt, config.dryRun ? "dry_run" : "ok", 0, 0, balanceUsd, resolved);
+    return;
+  }
+
   const remaining: Position[] = [];
 
   for (const pos of positions.positions) {
@@ -179,7 +217,7 @@ async function runMonitor(): Promise<void> {
   positions.positions = remaining;
   savePositions(positions);
 
-  finalizeMonitor(health, cycleId, startedAt, config.dryRun ? "dry_run" : "ok", checked, exited, balanceUsd);
+  finalizeMonitor(health, cycleId, startedAt, config.dryRun ? "dry_run" : "ok", checked, exited, balanceUsd, resolved);
 }
 
 function finalizeMonitor(
@@ -190,11 +228,13 @@ function finalizeMonitor(
   checked: number,
   exited: number,
   balanceUsd?: number,
+  resolved?: number,
 ): void {
   const endedAt = new Date().toISOString();
   health.lastMonitorAt = endedAt;
   health.lastMonitorStatus = status;
   if (balanceUsd !== undefined) health.usdcBalance = balanceUsd;
+  health.openPositions = checked;
   saveHealth(health);
   cycleLog(cycleId, "monitor complete", {
     startedAt,
@@ -202,6 +242,7 @@ function finalizeMonitor(
     status,
     checked,
     exited,
+    resolved: resolved ?? 0,
   });
 }
 

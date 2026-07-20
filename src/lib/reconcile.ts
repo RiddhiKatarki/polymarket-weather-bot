@@ -1,0 +1,190 @@
+import { log } from "./logger.js";
+import { appendExit, type ExitRecord, type Position } from "./state.js";
+
+const GAMMA_BASE = "https://gamma-api.polymarket.com";
+
+interface GammaMarketResponse {
+  conditionId?: string;
+  question?: string;
+  closed?: boolean;
+  outcomes?: string;       // JSON-encoded array of labels
+  outcomePrices?: string;  // JSON-encoded array of prices
+  closedTime?: string;
+}
+
+interface ReconcileResult {
+  resolved: Position[];
+  remaining: Position[];
+  exits: ExitRecord[];
+}
+
+/**
+ * Checks each position against Gamma to see if its market has closed.
+ * Closed positions are removed and their P&L is recorded in exits.json.
+ *
+ * @param positions  All currently-held positions
+ * @returns Object with resolved positions removed and remaining kept
+ */
+export async function reconcilePositions(
+  positions: Position[],
+): Promise<ReconcileResult> {
+  if (positions.length === 0) {
+    return { resolved: [], remaining: [], exits: [] };
+  }
+
+  const resolved: Position[] = [];
+  const remaining: Position[] = [];
+  const exits: ExitRecord[] = [];
+  const now = new Date().toISOString();
+
+  for (const pos of positions) {
+    // Can't reconcile without a conditionId
+    if (!pos.conditionId || pos.conditionId.length < 10) {
+      remaining.push(pos);
+      continue;
+    }
+
+    try {
+      // Gamma's /markets endpoint only returns active markets by default.
+      // Closed markets need the closed=true filter. Query both if needed.
+      let market: GammaMarketResponse | null = null;
+
+      // First try: open market
+      const url1 = `${GAMMA_BASE}/markets?condition_ids=${pos.conditionId}`;
+      const resp1 = await fetch(url1, {
+        headers: { "User-Agent": "polymarket-bot/0.3" },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (resp1.ok) {
+        const markets1 = (await resp1.json()) as GammaMarketResponse[];
+        if (markets1 && markets1.length > 0) {
+          market = markets1[0];
+        }
+      }
+
+      // If not found as active, try closed market
+      if (!market) {
+        const url2 = `${GAMMA_BASE}/markets?condition_ids=${pos.conditionId}&closed=true`;
+        const resp2 = await fetch(url2, {
+          headers: { "User-Agent": "polymarket-bot/0.3" },
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (resp2.ok) {
+          const markets2 = (await resp2.json()) as GammaMarketResponse[];
+          if (markets2 && markets2.length > 0) {
+            market = markets2[0];
+          }
+        }
+      }
+
+      if (!market) {
+        // Market not found on Gamma at all — keep position, don't guess
+        remaining.push(pos);
+        continue;
+      }
+
+      if (!market.closed) {
+        // Market still open — keep position for take-profit monitoring
+        remaining.push(pos);
+        continue;
+      }
+
+      // Market is closed — determine the outcome
+      const outcome = determineOutcome(market);
+
+      if (outcome === "ambiguous") {
+        log.warn("reconcile: market closed but outcome ambiguous, keeping position", {
+          conditionId: pos.conditionId.slice(0, 20),
+          question: (pos.question || market.question || "").slice(0, 60),
+          outcomePrices: market.outcomePrices,
+        });
+        remaining.push(pos);
+        continue;
+      }
+
+      // Position resolved — compute P&L
+      const noWon = outcome === "no";
+      const proceeds = noWon ? pos.size : 0;   // NO shares pay $1 each if NO wins
+      const pnl = proceeds - pos.cost;
+
+      const exitRecord: ExitRecord = {
+        question: pos.question || market.question || "",
+        conditionId: pos.conditionId,
+        tokenId: pos.tokenId,
+        entryPrice: pos.entryPrice,
+        exitPrice: noWon ? 1.0 : 0.0,
+        size: pos.size,
+        cost: pos.cost,
+        proceeds,
+        pnl,
+        reason: noWon ? "resolution_no" : "resolution_yes",
+        exitedAt: now,
+      };
+
+      exits.push(exitRecord);
+      resolved.push(pos);
+
+      log.info("reconcile: position RESOLVED", {
+        question: (pos.question || market.question || "").slice(0, 60),
+        outcome: noWon ? "NO won (+)" : "YES won (-)",
+        pnl: pnl.toFixed(4),
+        entryPrice: pos.entryPrice,
+      });
+    } catch (e) {
+      log.warn("reconcile: error checking market, keeping position", {
+        conditionId: pos.conditionId.slice(0, 20),
+        error: e instanceof Error ? e.message : String(e),
+      });
+      remaining.push(pos);
+    }
+  }
+
+  // Write exits to disk
+  for (const exit of exits) {
+    appendExit(exit);
+  }
+
+  if (resolved.length > 0) {
+    log.info(`reconcile: ${resolved.length} position(s) resolved, ${remaining.length} remaining`);
+  }
+
+  return { resolved, remaining, exits };
+}
+
+/**
+ * Determines whether YES or NO won from a closed Gamma market.
+ * Returns "yes", "no", or "ambiguous".
+ */
+function determineOutcome(market: GammaMarketResponse): "yes" | "no" | "ambiguous" {
+  let prices: number[] = [];
+  let labels: string[] = [];
+
+  try {
+    prices = typeof market.outcomePrices === "string"
+      ? JSON.parse(market.outcomePrices)
+      : market.outcomePrices ?? [];
+  } catch { /* ignore */ }
+
+  try {
+    labels = typeof market.outcomes === "string"
+      ? JSON.parse(market.outcomes)
+      : market.outcomes ?? [];
+  } catch { /* ignore */ }
+
+  if (prices.length < 2) return "ambiguous";
+
+  const yesIdx = labels.findIndex((l) => l.toLowerCase() === "yes");
+  const noIdx = labels.findIndex((l) => l.toLowerCase() === "no");
+
+  // Default: index 0 = Yes, index 1 = No
+  const yesPrice = Number(prices[yesIdx >= 0 ? yesIdx : 0]);
+  const noPrice = Number(prices[noIdx >= 0 ? noIdx : 1]);
+
+  if (!Number.isFinite(yesPrice) || !Number.isFinite(noPrice)) return "ambiguous";
+
+  // Resolved markets show the winner at price 1.0 (or very close)
+  if (yesPrice >= 0.99) return "yes";
+  if (noPrice >= 0.99) return "no";
+
+  return "ambiguous";
+}
