@@ -151,9 +151,10 @@ async function runScan(): Promise<void> {
       }
       const finalIntent: OrderIntent = decision.cappedIntent ?? intent;
 
-      // 4a. Slippage check against live book + price cap at PM's max (0.99)
+      // 4a. Slippage check against live book + price caps
       let fillPrice = finalIntent.price;
       const PM_MAX_PRICE = 0.99; // Polymarket rejects orders priced > 0.99
+      const STRATEGY_MAX = config.strategy.maxEntryPrice; // User-defined entry cap (e.g., 0.97)
       if (pmClient) {
         try {
           const book = await getOrderBook(pmClient, finalIntent.tokenId);
@@ -171,8 +172,18 @@ async function runScan(): Promise<void> {
             const bestAsk = Number(book.asks[0].price);
             if (Number.isFinite(bestAsk)) fillPrice = bestAsk;
           }
-          // Hard cap: PM rejects any price > 0.99. If best ask is above that,
-          // there's no point submitting — the order can't fill. Skip.
+          // Strategy cap: respect STRATEGY_MAX_ENTRY_PRICE on the ACTUAL fill price,
+          // not just the Gamma-reported price. If the live ask exceeds the strategy
+          // cap, skip — the edge is too thin regardless of what Gamma says.
+          if (fillPrice > STRATEGY_MAX) {
+            cycleLog(cycleId, `intent rejected — live ask ${fillPrice} > strategy max ${STRATEGY_MAX}`, {
+              tokenId: finalIntent.tokenId,
+              gammaPrice: finalIntent.price,
+              liveAsk: fillPrice,
+            });
+            continue;
+          }
+          // Hard cap: PM rejects any price > 0.99.
           if (fillPrice > PM_MAX_PRICE) {
             cycleLog(cycleId, `intent rejected — best ask ${fillPrice} > PM max ${PM_MAX_PRICE}`, {
               tokenId: finalIntent.tokenId,
@@ -185,6 +196,13 @@ async function runScan(): Promise<void> {
             error: e instanceof Error ? e.message : String(e),
           });
         }
+      }
+      // Defensive: never submit above strategy max even without a book fetch
+      if (fillPrice > STRATEGY_MAX) {
+        cycleLog(cycleId, `fillPrice ${fillPrice} > strategy max ${STRATEGY_MAX} — skipping`, {
+          tokenId: finalIntent.tokenId,
+        });
+        continue;
       }
       // Defensive: never submit above PM max even without a book fetch
       if (fillPrice > PM_MAX_PRICE) fillPrice = PM_MAX_PRICE;
