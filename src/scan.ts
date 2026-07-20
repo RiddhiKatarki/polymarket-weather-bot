@@ -140,6 +140,9 @@ async function runScan(): Promise<void> {
     for (const intent of strat.intents) {
       ordersIntended++;
       const intentConditionId = intent.conditionId ?? "";
+      const intentCity = intent.city ?? "";
+      const intentTargetDate = intent.targetDate ?? "";
+      const intentQuestion = intent.question ?? "";
 
       const decision = evaluateWithConcurrency(intent, positions, config);
       if (!decision.allowed) {
@@ -238,7 +241,9 @@ async function runScan(): Promise<void> {
           marketId: "",
           marketSlug: "",
           eventSlug: "",
-          question: "",
+          question: intentQuestion,
+          city: intentCity,
+          targetDate: intentTargetDate,
           tokenId: finalIntent.tokenId,
           side: "NO",
           entryPrice: liveIntent.price,
@@ -300,7 +305,9 @@ async function runScan(): Promise<void> {
           marketId: "",
           marketSlug: "",
           eventSlug: "",
-          question: "",
+          question: intentQuestion,
+          city: intentCity,
+          targetDate: intentTargetDate,
           tokenId: finalIntent.tokenId,
           side: "NO",
           entryPrice: actualFillPrice,

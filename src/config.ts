@@ -38,6 +38,7 @@ export interface Config {
     takeProfitPrice: number;
     minBalanceUsd: number;
     maxEntryPrice: number;
+    maxPositionsPerCityDate: number;
   };
   risk: {
     maxBetPerMarket: number;
@@ -79,6 +80,7 @@ export function loadConfig(opts: { allowPartial?: boolean } = {}): Config {
       takeProfitPrice: num("TAKE_PROFIT_PRICE", 0.99),
       minBalanceUsd: num("MIN_BALANCE_USD", 5),
       maxEntryPrice: num("STRATEGY_MAX_ENTRY_PRICE", 0.97),
+      maxPositionsPerCityDate: num("MAX_POSITIONS_PER_CITY_DATE", 1),
     },
     risk: {
       maxBetPerMarket: num("MAX_BET_PER_MARKET", 5),

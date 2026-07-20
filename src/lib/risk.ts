@@ -112,6 +112,11 @@ export function enforceConcurrentMarkets(
 
 export interface RiskExtendedIntent extends OrderIntent {
   conditionId?: string;
+  city?: string;
+  targetDate?: string;
+  question?: string;
+  ourProbYes?: number;
+  score?: number;
 }
 
 export function evaluateWithConcurrency(
@@ -132,6 +137,25 @@ export function evaluateWithConcurrency(
       };
     }
   }
+
+  // Per-city/date overlap check: skip if we already hold enough positions
+  // for this city on this date.
+  if (intent.side === "BUY" && intent.city && intent.targetDate) {
+    const key = `${intent.city}|${intent.targetDate}`;
+    const heldForCityDate = state.positions.filter(
+      (p) => p.city && p.targetDate && `${p.city}|${p.targetDate}` === key,
+    ).length;
+    if (heldForCityDate >= config.strategy.maxPositionsPerCityDate) {
+      return {
+        allowed: false,
+        reasons: [
+          `maxPositionsPerCityDate (${config.strategy.maxPositionsPerCityDate}) reached for ${intent.city} on ${intent.targetDate}`,
+        ],
+        capped: false,
+      };
+    }
+  }
+
   return evaluateIntent(intent, state, config);
 }
 

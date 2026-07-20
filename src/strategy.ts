@@ -193,6 +193,7 @@ export async function runStrategy(ctx: StrategyContext): Promise<StrategyResult>
     //    cap it further.
     const maxBet = ctx.config.risk.maxBetPerMarket;
     const rawSize = Math.floor((maxBet / m.noPrice) * 100) / 100;
+    const score = (1 - m.noPrice) * (1 - ourProbYes);
     intents.push({
       tokenId: m.noTokenId,
       side: Side.BUY, // buying NO shares
@@ -201,12 +202,61 @@ export async function runStrategy(ctx: StrategyContext): Promise<StrategyResult>
       tickSize: m.tickSize,
       negRisk: m.negRisk,
       conditionId: m.conditionId,
+      city: cityHit.name,
+      targetDate,
+      question: m.question,
+      ourProbYes,
+      score,
+    });
+  }
+
+  // ── Post-processing: deduplicate + rank ──────────────────────────────
+
+  // Step A: Skip city/date combos already held
+  const heldCityDates = new Set(
+    ctx.positions.positions
+      .filter((p) => p.city && p.targetDate)
+      .map((p) => `${p.city}|${p.targetDate}`),
+  );
+  let filtered = intents.filter((i) => {
+    if (!i.city || !i.targetDate) return true; // can't check, keep it
+    return !heldCityDates.has(`${i.city}|${i.targetDate}`);
+  });
+  const dedupRemoved = intents.length - filtered.length;
+  if (dedupRemoved > 0) {
+    log.info(`strategy: removed ${dedupRemoved} candidate(s) for already-held city/date combos`);
+  }
+
+  // Step B: Keep only the best candidate per city/date
+  // (MAX_POSITIONS_PER_CITY_DATE=1 is enforced by keeping only the
+  // highest-scored entry per city|date key)
+  const byCityDate = new Map<string, RiskExtendedIntent>();
+  for (const intent of filtered) {
+    const key = intent.city && intent.targetDate ? `${intent.city}|${intent.targetDate}` : intent.tokenId;
+    const existing = byCityDate.get(key);
+    if (!existing || (intent.score ?? 0) > (existing.score ?? 0)) {
+      byCityDate.set(key, intent);
+    }
+  }
+  filtered = [...byCityDate.values()];
+
+  // Step C: Sort by composite score descending (edge × confidence)
+  filtered.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+
+  if (filtered.length > 0) {
+    log.info(`strategy: ${filtered.length} ranked candidate(s) after dedup`, {
+      top: filtered.slice(0, 5).map((i) => ({
+        city: i.city,
+        date: i.targetDate,
+        score: i.score?.toFixed(4),
+        noPrice: i.price,
+      })),
     });
   }
 
   return {
-    intents,
-    notes: `strategy: ${intents.length} BUY_NO candidate(s)`,
+    intents: filtered,
+    notes: `strategy: ${filtered.length} ranked BUY_NO candidate(s) (from ${intents.length} raw, ${dedupRemoved} deduped)`,
     stats,
   };
 }

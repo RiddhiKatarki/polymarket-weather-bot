@@ -56,6 +56,8 @@ export interface Position {
   marketSlug: string;
   eventSlug: string;
   question: string;
+  city: string;          // e.g., "Seoul" — used for per-city/date dedup
+  targetDate: string;    // e.g., "2026-07-21" — used for per-city/date dedup
   tokenId: string;       // NO token we hold
   side: "NO";            // always NO for this strategy
   entryPrice: number;
