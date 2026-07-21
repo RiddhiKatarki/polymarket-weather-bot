@@ -15,6 +15,7 @@ const MAX_SOURCE_DELTA_C = 2.0;
 
 export interface EnsembleData {
   mean: number;
+  std: number; // observed standard deviation across members (in ensemble unit)
   p10: number;
   p90: number;
   members: number[];
@@ -127,11 +128,14 @@ export async function fetchEnsemble(
     members.sort((a, b) => a - b);
     const n = members.length;
     const mean = Math.round((members.reduce((s, v) => s + v, 0) / n) * 10) / 10;
+    const variance = members.reduce((s, v) => s + (v - mean) ** 2, 0) / n;
+    const std = Math.sqrt(variance);
     const p10 = members[Math.max(0, Math.floor(n * 0.1))];
     const p90 = members[Math.min(n - 1, Math.floor(n * 0.9))];
 
     return {
       mean,
+      std: Math.round(std * 100) / 100,
       p10: Math.round(p10 * 10) / 10,
       p90: Math.round(p90 * 10) / 10,
       members,
@@ -148,12 +152,46 @@ export async function fetchEnsemble(
 }
 
 /**
+ * Abramowitz & Stegun 7.1.26 approximation of the error function.
+ * Max absolute error ~1.5e-7 — more than sufficient for probability work.
+ */
+function erf(z: number): number {
+  const t = 1 / (1 + 0.3275911 * Math.abs(z));
+  const poly =
+    t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+  return z >= 0 ? 1 - poly * Math.exp(-z * z) : poly * Math.exp(-z * z) - 1;
+}
+
+/**
+ * Cumulative distribution function of N(mean, sigma) at x.
+ * Returns the probability P(T <= x) for a Gaussian.
+ */
+function gaussianCDF(x: number, mean: number, sigma: number): number {
+  if (!Number.isFinite(sigma) || sigma <= 0) {
+    // Degenerate: treat as a delta function at the mean.
+    return x >= mean ? 1 : 0;
+  }
+  return 0.5 * (1 + erf((x - mean) / (sigma * Math.SQRT2)));
+}
+
+/**
  * Compute the probability that the YES outcome occurs, given ensemble members
  * and the threshold condition. Returns a value in [0, 1].
  *
- * For threshold markets (>=, <=): fraction of members satisfying the condition.
- * For bracket markets (==, between): fraction of members whose ROUNDED value
- * falls within the bracket range (since Polymarket resolves on integer degrees).
+ * Uses a Gaussian fit to the ensemble:
+ *   sigma = sqrt(max(observed_std, minStdC)^2 + modelErrorMarginC^2)
+ *   P(YES) = CDF(hi) - CDF(lo) over the YES-bracket
+ *
+ * The modelErrorMarginC term accounts for systematic bias not captured by
+ * 6 deterministic model runs. Without it, a tight ensemble (low std) that is
+ * collectively wrong would produce P(YES)≈0% — overconfident. The margin
+ * spreads probability mass to neighbouring brackets.
+ *
+ * The YES-bracket depends on the operator (all in the threshold's unit):
+ *   "=="     → [value - 0.5, value + 0.5)  (1°C wide)
+ *   "between"→ [lo - 0.5, hi + 0.5)        (range bracket, 2°F wide)
+ *   ">="     → [value, +inf)
+ *   "<="     → (-inf, value]
  *
  * For NO-only trading, the bot wants this probability to be LOW (≤0.10).
  */
@@ -164,26 +202,53 @@ export function computeEnsembleProbability(
   op: ">=" | "<=" | "==" | "between",
   bracketLo?: number,
   bracketHi?: number,
+  modelErrorMarginC = 2.5,
+  minStdC = 1.0,
 ): number {
-  let satisfying = 0;
+  // Convert threshold bounds into the ensemble's unit, then define [lo, hi].
+  // Work with values converted to the ensemble unit because CDF operates
+  // in the same units as the ensemble mean and sigma.
+  const mean = ensemble.mean;
+  const observedStdC = convertUnit(ensemble.std, ensemble.unit, "C");
+  const sigmaC = Math.sqrt(Math.max(observedStdC, minStdC) ** 2 + modelErrorMarginC ** 2);
+  // Convert sigma back to the threshold unit for the CDF call (since the
+  // bracket bounds are computed in threshold unit). Sigma scales the same
+  // way as the temperature values under affine unit conversion.
+  const sigma = convertUnit(sigmaC, "C", thresholdUnit);
 
-  for (const v of ensemble.members) {
-    if (op === ">=") {
-      if (v >= convertUnit(thresholdValue, thresholdUnit, ensemble.unit)) satisfying++;
-    } else if (op === "<=") {
-      if (v <= convertUnit(thresholdValue, thresholdUnit, ensemble.unit)) satisfying++;
-    } else if (op === "==") {
-      // Exact bracket (Celsius): round member to threshold unit, check equality
-      const memberInThreshUnit = convertUnit(v, ensemble.unit, thresholdUnit);
-      if (Math.round(memberInThreshUnit) === Math.round(thresholdValue)) satisfying++;
-    } else if (op === "between" && bracketLo !== undefined && bracketHi !== undefined) {
-      // Range bracket (Fahrenheit 2-degree): round member, check range
-      const memberInThreshUnit = convertUnit(v, ensemble.unit, thresholdUnit);
-      const rounded = Math.round(memberInThreshUnit);
-      if (rounded >= bracketLo && rounded <= bracketHi) satisfying++;
-    }
+  let lo: number;
+  let hi: number;
+  if (op === ">=") {
+    lo = thresholdValue;
+    hi = Number.POSITIVE_INFINITY;
+  } else if (op === "<=") {
+    lo = Number.NEGATIVE_INFINITY;
+    hi = thresholdValue;
+  } else if (op === "==") {
+    // Single-degree bracket: integer degrees resolve to the matching bucket.
+    lo = thresholdValue - 0.5;
+    hi = thresholdValue + 0.5;
+  } else if (op === "between" && bracketLo !== undefined && bracketHi !== undefined) {
+    // Range bracket (e.g., "84-85°F"): inclusive on both ends, so the bucket
+    // spans half a degree below the low integer to half a degree above the
+    // high integer.
+    lo = bracketLo - 0.5;
+    hi = bracketHi + 0.5;
+  } else {
+    // Unknown op or missing bounds — treat as zero probability.
+    return 0;
   }
-  return Math.round((satisfying / ensemble.members.length) * 10000) / 10000;
+
+  // The ensemble mean is in `ensemble.unit`; convert to threshold unit so the
+  // CDF call uses a consistent unit.
+  const meanInThreshUnit = convertUnit(mean, ensemble.unit, thresholdUnit);
+
+  const cdfHi = gaussianCDF(hi, meanInThreshUnit, sigma);
+  const cdfLo = gaussianCDF(lo, meanInThreshUnit, sigma);
+  let p = cdfHi - cdfLo;
+  if (!Number.isFinite(p) || p < 0) p = 0;
+  if (p > 1) p = 1;
+  return Math.round(p * 10000) / 10000;
 }
 
 /**

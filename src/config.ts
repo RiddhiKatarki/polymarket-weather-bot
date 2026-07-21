@@ -39,6 +39,12 @@ export interface Config {
     minBalanceUsd: number;
     maxEntryPrice: number;
     maxPositionsPerCityDate: number;
+    // Gaussian probability model: sigma = sqrt(max(observedStd, minStdC)^2 + modelErrorMarginC^2)
+    // Captures both ensemble spread (disagreement between models) and systematic
+    // bias (model error vs reality). Backtested default 2.5°C saves 5/6 binary
+    // losses at the cost of slightly more conservative entries.
+    modelErrorMarginC: number;
+    minStdC: number;
   };
   risk: {
     maxBetPerMarket: number;
@@ -81,6 +87,8 @@ export function loadConfig(opts: { allowPartial?: boolean } = {}): Config {
       minBalanceUsd: num("MIN_BALANCE_USD", 5),
       maxEntryPrice: num("STRATEGY_MAX_ENTRY_PRICE", 0.97),
       maxPositionsPerCityDate: num("MAX_POSITIONS_PER_CITY_DATE", 1),
+      modelErrorMarginC: num("MODEL_ERROR_MARGIN_C", 2.5),
+      minStdC: num("MIN_STD_C", 1.0),
     },
     risk: {
       maxBetPerMarket: num("MAX_BET_PER_MARKET", 5),

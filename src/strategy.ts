@@ -132,6 +132,8 @@ export async function runStrategy(ctx: StrategyContext): Promise<StrategyResult>
       threshold.op,
       threshold.bracketLo,
       threshold.bracketHi,
+      config.strategy.modelErrorMarginC,
+      config.strategy.minStdC,
     );
     const thresholdC = toCelsius(threshold.value, threshold.unit);
     const verdict = computeVerdict(
@@ -181,10 +183,16 @@ export async function runStrategy(ctx: StrategyContext): Promise<StrategyResult>
       city: cityHit.name,
       question: m.question.slice(0, 80),
       noPrice: m.noPrice,
-      ourProbYes,
-      verdict,
       threshold: threshold.display,
       targetDate,
+      ensemble: {
+        mean: ensemble.mean,
+        std: ensemble.std,
+        members: ensemble.members,
+        unit: ensemble.unit,
+      },
+      ourProbYes,
+      verdict,
     });
 
     // 8. Build intent — BUY NO shares at the current noPrice (marketable GTC
