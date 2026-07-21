@@ -13,75 +13,80 @@ export interface CityRecord {
   lon: number;
   timezone: string;
   unit: "fahrenheit" | "celsius";
+  // ICAO/Station code for the weather station Polymarket uses to resolve
+  // "highest temperature" markets for this city. Undefined for cities where
+  // no Polymarket market exists yet or the station is unknown.
+  station?: string;
 }
 
-// Seed registry — same cities as the reference repo. Used as a fast lookup
-// cache; unknown cities are geocoded on first sight and persisted.
+// Seed registry of all 49 cities with active Polymarket "highest temperature"
+// markets (verified against https://polymarket.com/weather/high-temperature).
+// Coordinates are the ACTUAL RESOLUTION STATION listed in each market's
+// Wunderground URL (typically the airport), NOT the city center. This
+// matters because airports can be 20-40km from downtown and in different
+// microclimates — using city-center coords produces systematically biased
+// forecasts. The `station` field records the ICAO/station code for
+// verification and future-proofing. Cities not in this list fall back to
+// the Open-Meteo geocoder (`geocodeCity` below) which looks up the city
+// center — but that's the biased fallback, so new markets should be added
+// here with their resolution station.
 const SEED_CITIES: Record<string, CityRecord> = {
   // North America
-  Denver:        { lat: 39.7392,  lon: -104.9903, timezone: "America/Denver",      unit: "fahrenheit" },
-  Chicago:       { lat: 41.8781,  lon: -87.6298,  timezone: "America/Chicago",     unit: "fahrenheit" },
-  NYC:           { lat: 40.7128,  lon: -74.006,   timezone: "America/New_York",    unit: "fahrenheit" },
-  "New York City": { lat: 40.7128, lon: -74.006,  timezone: "America/New_York",    unit: "fahrenheit" },
-  Dallas:        { lat: 32.7767,  lon: -96.797,   timezone: "America/Chicago",     unit: "fahrenheit" },
-  Miami:         { lat: 25.7617,  lon: -80.1918,  timezone: "America/New_York",    unit: "fahrenheit" },
-  Seattle:       { lat: 47.6062,  lon: -122.3321, timezone: "America/Los_Angeles", unit: "fahrenheit" },
-  Atlanta:       { lat: 33.749,   lon: -84.388,   timezone: "America/New_York",    unit: "fahrenheit" },
-  "Los Angeles": { lat: 34.0522,  lon: -118.2437, timezone: "America/Los_Angeles", unit: "fahrenheit" },
-  Austin:        { lat: 30.2672,  lon: -97.7431,  timezone: "America/Chicago",     unit: "fahrenheit" },
-  Houston:       { lat: 29.7604,  lon: -95.3698,  timezone: "America/Chicago",     unit: "fahrenheit" },
-  "San Francisco": { lat: 37.7749, lon: -122.4194, timezone: "America/Los_Angeles", unit: "fahrenheit" },
-  Toronto:       { lat: 43.6532,  lon: -79.3832,  timezone: "America/Toronto",     unit: "celsius" },
-  "Mexico City": { lat: 19.4326,  lon: -99.1332,  timezone: "America/Mexico_City", unit: "celsius" },
-  "Panama City": { lat: 8.9936,   lon: -79.5197,  timezone: "America/Panama",      unit: "celsius" },
-  "Buenos Aires":{ lat: -34.6037, lon: -58.3816,  timezone: "America/Argentina/Buenos_Aires", unit: "celsius" },
-  "Sao Paulo":   { lat: -23.5505, lon: -46.6333,  timezone: "America/Sao_Paulo",   unit: "celsius" },
+  Denver:        { lat: 39.7150,  lon: -104.7512, timezone: "America/Denver",      unit: "fahrenheit", station: "KBKF" },  // Buckley SFB, Aurora (NOT KDEN)
+  Chicago:       { lat: 41.9742,  lon: -87.9073,  timezone: "America/Chicago",     unit: "fahrenheit", station: "KORD" },  // O'Hare Intl
+  NYC:           { lat: 40.7769,  lon: -73.8740,  timezone: "America/New_York",    unit: "fahrenheit", station: "KLGA" },  // LaGuardia (not Central Park)
+  "New York City": { lat: 40.7769, lon: -73.8740, timezone: "America/New_York",    unit: "fahrenheit", station: "KLGA" },
+  Dallas:        { lat: 32.8471,  lon: -96.8517,  timezone: "America/Chicago",     unit: "fahrenheit", station: "KDAL" },  // Love Field (not KDFW)
+  Miami:         { lat: 25.7959,  lon: -80.2870,  timezone: "America/New_York",    unit: "fahrenheit", station: "KMIA" },  // Miami Intl
+  Seattle:       { lat: 47.4502,  lon: -122.3088, timezone: "America/Los_Angeles", unit: "fahrenheit", station: "KSEA" },  // Sea-Tac
+  Atlanta:       { lat: 33.6407,  lon: -84.4277,  timezone: "America/New_York",    unit: "fahrenheit", station: "KATL" },  // Hartsfield-Jackson
+  "Los Angeles": { lat: 33.9416,  lon: -118.4085, timezone: "America/Los_Angeles", unit: "fahrenheit", station: "KLAX" },  // LAX
+  Austin:        { lat: 30.1945,  lon: -97.6699,  timezone: "America/Chicago",     unit: "fahrenheit", station: "KAUS" },  // Austin-Bergstrom
+  Houston:       { lat: 29.6454,  lon: -95.2789,  timezone: "America/Chicago",     unit: "fahrenheit", station: "KHOU" },  // Hobby (not KIAH Bush)
+  "San Francisco": { lat: 37.6213, lon: -122.3790, timezone: "America/Los_Angeles", unit: "fahrenheit", station: "KSFO" }, // SFO
+  Toronto:       { lat: 43.6777,  lon: -79.6248,  timezone: "America/Toronto",     unit: "celsius",    station: "CYYZ" },  // Pearson Intl
+  "Mexico City": { lat: 19.4363,  lon: -99.0721,  timezone: "America/Mexico_City", unit: "celsius",    station: "MMMX" },  // Benito Juárez Intl
+  "Panama City": { lat: 8.9733,   lon: -79.5556,  timezone: "America/Panama",      unit: "celsius",    station: "MPMG" },  // Marcos A. Gelabert/Albrook
+  "Buenos Aires":{ lat: -34.8222, lon: -58.5358,  timezone: "America/Argentina/Buenos_Aires", unit: "celsius", station: "SAEZ" }, // Ezeiza Intl (25km from city center — major fix)
+  "Sao Paulo":   { lat: -23.4356, lon: -46.4731,  timezone: "America/Sao_Paulo",   unit: "celsius",    station: "SBGR" },  // Guarulhos Intl
   // Europe
-  London:        { lat: 51.5074,  lon: -0.1278,   timezone: "Europe/London",       unit: "celsius" },
-  Paris:         { lat: 48.8566,  lon: 2.3522,    timezone: "Europe/Paris",        unit: "celsius" },
-  Istanbul:      { lat: 41.0082,  lon: 28.9784,   timezone: "Europe/Istanbul",     unit: "celsius" },
-  Ankara:        { lat: 39.9334,  lon: 32.8597,   timezone: "Europe/Istanbul",     unit: "celsius" },
-  Warsaw:        { lat: 52.2297,  lon: 21.0122,   timezone: "Europe/Warsaw",       unit: "celsius" },
-  Madrid:        { lat: 40.4168,  lon: -3.7038,   timezone: "Europe/Madrid",       unit: "celsius" },
-  Milan:         { lat: 45.4642,  lon: 9.19,      timezone: "Europe/Rome",         unit: "celsius" },
-  Munich:        { lat: 48.1351,  lon: 11.582,    timezone: "Europe/Berlin",       unit: "celsius" },
-  Amsterdam:     { lat: 52.3676,  lon: 4.9041,    timezone: "Europe/Amsterdam",    unit: "celsius" },
-  Helsinki:      { lat: 60.1699,  lon: 24.9384,   timezone: "Europe/Helsinki",     unit: "celsius" },
-  Moscow:        { lat: 55.7558,  lon: 37.6176,   timezone: "Europe/Moscow",       unit: "celsius" },
+  London:        { lat: 51.5050,  lon: 0.0550,    timezone: "Europe/London",       unit: "celsius",    station: "EGLC" },  // London City (not Heathrow)
+  Paris:         { lat: 49.0097,  lon: 2.4433,    timezone: "Europe/Paris",        unit: "celsius",    station: "LFPB" },  // Le Bourget
+  Istanbul:      { lat: 41.2728,  lon: 28.7511,   timezone: "Europe/Istanbul",     unit: "celsius",    station: "LTFM" },  // New Istanbul Airport (not Atatürk)
+  Ankara:        { lat: 40.1281,  lon: 32.9950,   timezone: "Europe/Istanbul",     unit: "celsius",    station: "LTAC" },  // Esenboğa Intl
+  Warsaw:        { lat: 52.1667,  lon: 20.9675,   timezone: "Europe/Warsaw",       unit: "celsius",    station: "EPWA" },  // Chopin
+  Madrid:        { lat: 40.4722,  lon: -3.5608,   timezone: "Europe/Madrid",       unit: "celsius",    station: "LEMD" },  // Barajas
+  Milan:         { lat: 45.6300,  lon: 8.7247,    timezone: "Europe/Rome",         unit: "celsius",    station: "LIMC" },  // Malpensa
+  Munich:        { lat: 48.3539,  lon: 11.7861,   timezone: "Europe/Berlin",       unit: "celsius",    station: "EDDM" },  // Munich Airport
+  Amsterdam:     { lat: 52.3086,  lon: 4.7639,    timezone: "Europe/Amsterdam",    unit: "celsius",    station: "EHAM" },  // Schiphol
+  Helsinki:      { lat: 60.3172,  lon: 24.9633,   timezone: "Europe/Helsinki",     unit: "celsius",    station: "EFHK" },  // Vantaa
+  Moscow:        { lat: 55.5908,  lon: 37.2647,   timezone: "Europe/Moscow",       unit: "celsius",    station: "UUWW" },  // Vnukovo
   // Middle East & Africa
-  "Tel Aviv":    { lat: 32.0853,  lon: 34.7818,   timezone: "Asia/Jerusalem",      unit: "celsius" },
-  Jeddah:        { lat: 21.5433,  lon: 39.1728,   timezone: "Asia/Riyadh",         unit: "celsius" },
-  "Cape Town":   { lat: -33.9249, lon: 18.4241,   timezone: "Africa/Johannesburg", unit: "celsius" },
-  Karachi:       { lat: 24.8607,  lon: 67.0011,   timezone: "Asia/Karachi",        unit: "celsius" },
-  Dubai:         { lat: 25.2048,  lon: 55.2708,   timezone: "Asia/Dubai",          unit: "celsius" },
+  "Tel Aviv":    { lat: 32.0114,  lon: 34.8867,   timezone: "Asia/Jerusalem",      unit: "celsius",    station: "LLBG" },  // Ben Gurion (uses NOAA, not Wunderground)
+  Jeddah:        { lat: 21.6796,  lon: 39.1565,   timezone: "Asia/Riyadh",         unit: "celsius",    station: "OEJN" },  // King Abdulaziz Intl
+  "Cape Town":   { lat: -33.9694, lon: 18.5972,   timezone: "Africa/Johannesburg", unit: "celsius",    station: "FACT" },  // Cape Town Intl
+  Karachi:       { lat: 24.9067,  lon: 67.1608,   timezone: "Asia/Karachi",        unit: "celsius",    station: "OPKC" },  // Jinnah Intl (Wunderground labels "Masroor")
   // South & Southeast Asia
-  Jakarta:       { lat: -6.2088,  lon: 106.8456,  timezone: "Asia/Jakarta",        unit: "celsius" },
-  Singapore:     { lat: 1.3521,   lon: 103.8198,  timezone: "Asia/Singapore",      unit: "celsius" },
-  "Kuala Lumpur":{ lat: 3.139,    lon: 101.6869,  timezone: "Asia/Kuala_Lumpur",   unit: "celsius" },
-  Manila:        { lat: 14.5995,  lon: 120.9842,  timezone: "Asia/Manila",         unit: "celsius" },
-  Lucknow:       { lat: 26.8467,  lon: 80.9462,   timezone: "Asia/Kolkata",        unit: "celsius" },
-  Delhi:         { lat: 28.6139,  lon: 77.209,    timezone: "Asia/Kolkata",        unit: "celsius" },
-  Mumbai:        { lat: 19.076,   lon: 72.8777,   timezone: "Asia/Kolkata",        unit: "celsius" },
-  Bangkok:       { lat: 13.7563,  lon: 100.5018,  timezone: "Asia/Bangkok",        unit: "celsius" },
+  Singapore:     { lat: 1.3644,   lon: 103.9915,  timezone: "Asia/Singapore",      unit: "celsius",    station: "WSSS" },  // Changi
+  "Kuala Lumpur":{ lat: 2.7456,   lon: 101.7099,  timezone: "Asia/Kuala_Lumpur",   unit: "celsius",    station: "WMKK" },  // KLIA
+  Manila:        { lat: 14.5146,  lon: 121.0194,  timezone: "Asia/Manila",         unit: "celsius",    station: "RPLL" },  // Ninoy Aquino Intl
+  Lucknow:       { lat: 26.7606,  lon: 80.8903,   timezone: "Asia/Kolkata",        unit: "celsius",    station: "VILK" },  // Chaudhary Charan Singh Intl
   // East Asia
-  Tokyo:         { lat: 35.6762,  lon: 139.6503,  timezone: "Asia/Tokyo",          unit: "celsius" },
-  Seoul:         { lat: 37.5665,  lon: 126.978,   timezone: "Asia/Seoul",           unit: "celsius" },
-  "Hong Kong":   { lat: 22.3193,  lon: 114.1694,  timezone: "Asia/Hong_Kong",      unit: "celsius" },
-  Shanghai:      { lat: 31.2304,  lon: 121.4737,  timezone: "Asia/Shanghai",       unit: "celsius" },
-  Beijing:       { lat: 39.9042,  lon: 116.4074,  timezone: "Asia/Shanghai",       unit: "celsius" },
-  Taipei:        { lat: 25.033,   lon: 121.5654,  timezone: "Asia/Taipei",         unit: "celsius" },
-  Busan:         { lat: 35.1796,  lon: 129.0756,  timezone: "Asia/Seoul",           unit: "celsius" },
-  Wuhan:         { lat: 30.5928,  lon: 114.3055,  timezone: "Asia/Shanghai",       unit: "celsius" },
-  Chengdu:       { lat: 30.5728,  lon: 104.0668,  timezone: "Asia/Shanghai",       unit: "celsius" },
-  Chongqing:     { lat: 29.5637,  lon: 106.5504,  timezone: "Asia/Shanghai",       unit: "celsius" },
-  Shenzhen:      { lat: 22.5431,  lon: 114.0579,  timezone: "Asia/Shanghai",       unit: "celsius" },
-  Guangzhou:     { lat: 23.1291,  lon: 113.2644,  timezone: "Asia/Shanghai",       unit: "celsius" },
-  Qingdao:       { lat: 36.0671,  lon: 120.3826,  timezone: "Asia/Shanghai",       unit: "celsius" },
+  Tokyo:         { lat: 35.5494,  lon: 139.7798,  timezone: "Asia/Tokyo",          unit: "celsius",    station: "RJTT" },  // Haneda
+  Seoul:         { lat: 37.4602,  lon: 126.4407,  timezone: "Asia/Seoul",          unit: "celsius",    station: "RKSI" },  // Incheon
+  "Hong Kong":   { lat: 22.3032,  lon: 114.1736,  timezone: "Asia/Hong_Kong",      unit: "celsius",    station: "HKO" },   // HK Observatory HQ (non-airport; resolves via weather.gov.hk)
+  Shanghai:      { lat: 31.1443,  lon: 121.8083,  timezone: "Asia/Shanghai",       unit: "celsius",    station: "ZSPD" },  // Pudong Intl
+  Beijing:       { lat: 40.0801,  lon: 116.5846,  timezone: "Asia/Shanghai",       unit: "celsius",    station: "ZBAA" },  // Capital Intl
+  Taipei:        { lat: 25.0697,  lon: 121.5519,  timezone: "Asia/Taipei",         unit: "celsius",    station: "RCSS" },  // Songshan (not Taoyuan)
+  Busan:         { lat: 35.1794,  lon: 128.9383,  timezone: "Asia/Seoul",          unit: "celsius",    station: "RKPK" },  // Gimhae Intl
+  Wuhan:         { lat: 30.7838,  lon: 114.2081,  timezone: "Asia/Shanghai",       unit: "celsius",    station: "ZHHH" },  // Tianhe Intl
+  Chengdu:       { lat: 30.5785,  lon: 103.9471,  timezone: "Asia/Shanghai",       unit: "celsius",    station: "ZUUU" },  // Shuangliu Intl
+  Chongqing:     { lat: 29.7192,  lon: 106.6422,  timezone: "Asia/Shanghai",       unit: "celsius",    station: "ZUCK" },  // Jiangbei Intl
+  Shenzhen:      { lat: 22.6395,  lon: 113.8146,  timezone: "Asia/Shanghai",       unit: "celsius",    station: "ZGSZ" },  // Bao'an Intl
+  Guangzhou:     { lat: 23.3924,  lon: 113.2988,  timezone: "Asia/Shanghai",       unit: "celsius",    station: "ZGGG" },  // Baiyun Intl
+  Qingdao:       { lat: 36.3619,  lon: 120.0883,  timezone: "Asia/Shanghai",       unit: "celsius",    station: "ZSQD" },  // Jiaodong Intl (new airport, replaced Liuting in 2021)
   // Pacific
-  Wellington:    { lat: -41.2866, lon: 174.7756,  timezone: "Pacific/Auckland",    unit: "celsius" },
-  Sydney:        { lat: -33.8688, lon: 151.2093,  timezone: "Australia/Sydney",    unit: "celsius" },
-  Melbourne:     { lat: -37.8136, lon: 144.9631,  timezone: "Australia/Melbourne", unit: "celsius" },
-  Auckland:      { lat: -36.8485, lon: 174.7633,  timezone: "Pacific/Auckland",    unit: "celsius" },
+  Wellington:    { lat: -41.3272, lon: 174.8053,  timezone: "Pacific/Auckland",    unit: "celsius",    station: "NZWN" },  // Wellington Intl
 };
 
 function loadCitiesCache(): Record<string, CityRecord> {
