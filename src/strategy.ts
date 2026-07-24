@@ -134,6 +134,8 @@ export async function runStrategy(ctx: StrategyContext): Promise<StrategyResult>
       threshold.bracketHi,
       config.strategy.modelErrorMarginC,
       config.strategy.minStdC,
+      hoursToResolution ?? undefined,
+      config.strategy.horizonScaleFactor,
     );
     const thresholdC = toCelsius(threshold.value, threshold.unit);
     const verdict = computeVerdict(

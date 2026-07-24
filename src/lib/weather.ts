@@ -178,14 +178,22 @@ function gaussianCDF(x: number, mean: number, sigma: number): number {
  * Compute the probability that the YES outcome occurs, given ensemble members
  * and the threshold condition. Returns a value in [0, 1].
  *
- * Uses a Gaussian fit to the ensemble:
- *   sigma = sqrt(max(observed_std, minStdC)^2 + modelErrorMarginC^2)
- *   P(YES) = CDF(hi) - CDF(lo) over the YES-bracket
+ * Uses Kernel Density Estimation (KDE) — a sum of per-member Gaussian kernels:
+ *   sigma = sqrt(max(observed_std, minStdC)^2 + effectiveMargin^2)
+ *   P(YES) = (1/n) × Σ [CDF(hi; member_i, sigma) - CDF(lo; member_i, sigma)]
  *
- * The modelErrorMarginC term accounts for systematic bias not captured by
- * 6 deterministic model runs. Without it, a tight ensemble (low std) that is
- * collectively wrong would produce P(YES)≈0% — overconfident. The margin
- * spreads probability mass to neighbouring brackets.
+ * This preserves multimodal structure (when models split into 2+ clusters)
+ * while still propagating uncertainty via the error margin. For unimodal
+ * ensembles, KDE ≈ single-Gaussian. For bimodal ensembles (e.g., one model
+ * predicts a heat wave while others don't), KDE keeps probability mass at
+ * both peaks — fixing the Lucknow-type loss where single-Gaussian smeared
+ * the main cluster's mass into the gap.
+ *
+ * The effectiveMargin accounts for systematic bias not captured by 6
+ * deterministic model runs. It scales with forecast horizon:
+ *   effectiveMargin = modelErrorMarginC × (1 + hoursToResolution / horizonScaleFactor)
+ * Near-term forecasts (6h) get a tighter margin; far-out forecasts (72h)
+ * get a wider margin reflecting growing model uncertainty.
  *
  * The YES-bracket depends on the operator (all in the threshold's unit):
  *   "=="     → [value - 0.5, value + 0.5)  (1°C wide)
@@ -204,18 +212,25 @@ export function computeEnsembleProbability(
   bracketHi?: number,
   modelErrorMarginC = 2.5,
   minStdC = 1.0,
+  hoursToResolution?: number,
+  horizonScaleFactor = 96,
 ): number {
-  // Convert threshold bounds into the ensemble's unit, then define [lo, hi].
-  // Work with values converted to the ensemble unit because CDF operates
-  // in the same units as the ensemble mean and sigma.
-  const mean = ensemble.mean;
+  // Scale error margin by forecast horizon (near-term = tighter, far-out = wider)
+  const horizonMultiplier = hoursToResolution !== undefined
+    ? 1 + hoursToResolution / horizonScaleFactor
+    : 1;
+  const effectiveMarginC = modelErrorMarginC * horizonMultiplier;
+
+  // KDE kernel sigma: combine systematic error margin with observed ensemble
+  // spread in quadrature. The observed spread adds width to each individual
+  // kernel (representing each model's own uncertainty), while the error margin
+  // accounts for systematic bias. KDE preserves multimodality through per-member
+  // centering — the sigma width doesn't affect that structural advantage.
   const observedStdC = convertUnit(ensemble.std, ensemble.unit, "C");
-  const sigmaC = Math.sqrt(Math.max(observedStdC, minStdC) ** 2 + modelErrorMarginC ** 2);
-  // Convert sigma back to the threshold unit for the CDF call (since the
-  // bracket bounds are computed in threshold unit). Sigma scales the same
-  // way as the temperature values under affine unit conversion.
+  const sigmaC = Math.sqrt(Math.max(observedStdC, minStdC) ** 2 + effectiveMarginC ** 2);
   const sigma = convertUnit(sigmaC, "C", thresholdUnit);
 
+  // Define the YES-bracket [lo, hi] in the threshold's unit
   let lo: number;
   let hi: number;
   if (op === ">=") {
@@ -225,27 +240,25 @@ export function computeEnsembleProbability(
     lo = Number.NEGATIVE_INFINITY;
     hi = thresholdValue;
   } else if (op === "==") {
-    // Single-degree bracket: integer degrees resolve to the matching bucket.
     lo = thresholdValue - 0.5;
     hi = thresholdValue + 0.5;
   } else if (op === "between" && bracketLo !== undefined && bracketHi !== undefined) {
-    // Range bracket (e.g., "84-85°F"): inclusive on both ends, so the bucket
-    // spans half a degree below the low integer to half a degree above the
-    // high integer.
     lo = bracketLo - 0.5;
     hi = bracketHi + 0.5;
   } else {
-    // Unknown op or missing bounds — treat as zero probability.
     return 0;
   }
 
-  // The ensemble mean is in `ensemble.unit`; convert to threshold unit so the
-  // CDF call uses a consistent unit.
-  const meanInThreshUnit = convertUnit(mean, ensemble.unit, thresholdUnit);
+  // KDE: average the CDF difference across all ensemble members.
+  // Each member gets its own Gaussian kernel N(member_i, sigma).
+  // This preserves multimodal structure that a single-Gaussian fit destroys.
+  let p = 0;
+  for (const member of ensemble.members) {
+    const memberInThreshUnit = convertUnit(member, ensemble.unit, thresholdUnit);
+    p += gaussianCDF(hi, memberInThreshUnit, sigma) - gaussianCDF(lo, memberInThreshUnit, sigma);
+  }
+  p /= ensemble.members.length;
 
-  const cdfHi = gaussianCDF(hi, meanInThreshUnit, sigma);
-  const cdfLo = gaussianCDF(lo, meanInThreshUnit, sigma);
-  let p = cdfHi - cdfLo;
   if (!Number.isFinite(p) || p < 0) p = 0;
   if (p > 1) p = 1;
   return Math.round(p * 10000) / 10000;

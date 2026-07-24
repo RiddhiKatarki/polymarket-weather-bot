@@ -9,6 +9,7 @@ interface GammaMarketResponse {
   closed?: boolean;
   outcomes?: string;       // JSON-encoded array of labels
   outcomePrices?: string;  // JSON-encoded array of prices
+  clobTokenIds?: string;   // JSON-encoded array of [yesTokenId, noTokenId] per bracket
   closedTime?: string;
 }
 
@@ -90,7 +91,7 @@ export async function reconcilePositions(
       }
 
       // Market is closed — determine the outcome
-      const outcome = determineOutcome(market);
+      const outcome = determineOutcome(market, pos.tokenId);
 
       if (outcome === "ambiguous") {
         log.warn("reconcile: market closed but outcome ambiguous, keeping position", {
@@ -152,12 +153,29 @@ export async function reconcilePositions(
 }
 
 /**
- * Determines whether YES or NO won from a closed Gamma market.
- * Returns "yes", "no", or "ambiguous".
+ * Determines whether our NO position won or lost from a closed Gamma market.
+ *
+ * Polymarket weather markets have 11 outcomes (temperature brackets), each
+ * with its own YES/NO token pair. When the market resolves, one bracket's
+ * YES token goes to $1.00 and all others go to $0.00. Our bot holds NO
+ * tokens for a specific bracket — if that bracket's YES token is $1.00,
+ * our NO is worthless (loss). If our bracket's YES token is $0.00, our NO
+ * pays $1 (win).
+ *
+ * We match the position's tokenId against clobTokenIds to find which bracket
+ * we hold, then check that bracket's YES/NO prices.
+ *
+ * Falls back to the legacy 2-outcome logic for binary (non-weather) markets.
+ *
+ * Returns "no" (our NO won), "yes" (YES won, our NO is worthless), or "ambiguous".
  */
-function determineOutcome(market: GammaMarketResponse): "yes" | "no" | "ambiguous" {
+function determineOutcome(
+  market: GammaMarketResponse,
+  positionTokenId: string,
+): "yes" | "no" | "ambiguous" {
   let prices: number[] = [];
   let labels: string[] = [];
+  let clobTokenIds: string[] = [];
 
   try {
     prices = typeof market.outcomePrices === "string"
@@ -171,18 +189,50 @@ function determineOutcome(market: GammaMarketResponse): "yes" | "no" | "ambiguou
       : market.outcomes ?? [];
   } catch { /* ignore */ }
 
+  try {
+    clobTokenIds = typeof market.clobTokenIds === "string"
+      ? JSON.parse(market.clobTokenIds)
+      : market.clobTokenIds ?? [];
+  } catch { /* ignore */ }
+
   if (prices.length < 2) return "ambiguous";
 
+  // Multi-bracket market: 11 outcomes, each with [yesTokenId, noTokenId].
+  // clobTokenIds is a flat array: [yes0, no0, yes1, no1, ...]
+  // Find the bracket whose NO token matches our position's tokenId.
+  if (clobTokenIds.length >= 2) {
+    const RESOLVE_THRESHOLD = 0.95; // slightly below 1.0 to catch near-final resolutions
+    for (let i = 0; i < clobTokenIds.length; i += 2) {
+      const noTokenId = clobTokenIds[i + 1];
+      if (noTokenId === positionTokenId) {
+        // Found our bracket. Check the YES outcome price.
+        // For multi-bracket markets, outcomePrices[i/2] is the YES price
+        // for this bracket (or prices[i] if the array is interleaved).
+        // Gamma's outcomePrices is flat: [yes0, no0, yes1, no1, ...] matching clobTokenIds.
+        const bracketIdx = i; // index into the prices array (yes at even, no at odd)
+        const yesPrice = Number(prices[bracketIdx] ?? 0);
+        const noPrice = Number(prices[bracketIdx + 1] ?? 0);
+        if (Number.isFinite(yesPrice) && yesPrice >= RESOLVE_THRESHOLD) {
+          return "yes"; // YES won, our NO is worthless
+        }
+        if (Number.isFinite(noPrice) && noPrice >= RESOLVE_THRESHOLD) {
+          return "no"; // NO won, our shares pay $1
+        }
+        return "ambiguous";
+      }
+    }
+    // Token not found in clobTokenIds — fall through to legacy logic
+  }
+
+  // Legacy 2-outcome binary market (YES at index 0, NO at index 1)
   const yesIdx = labels.findIndex((l) => l.toLowerCase() === "yes");
   const noIdx = labels.findIndex((l) => l.toLowerCase() === "no");
 
-  // Default: index 0 = Yes, index 1 = No
   const yesPrice = Number(prices[yesIdx >= 0 ? yesIdx : 0]);
   const noPrice = Number(prices[noIdx >= 0 ? noIdx : 1]);
 
   if (!Number.isFinite(yesPrice) || !Number.isFinite(noPrice)) return "ambiguous";
 
-  // Resolved markets show the winner at price 1.0 (or very close)
   if (yesPrice >= 0.99) return "yes";
   if (noPrice >= 0.99) return "no";
 

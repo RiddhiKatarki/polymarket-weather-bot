@@ -45,6 +45,10 @@ export interface Config {
     // losses at the cost of slightly more conservative entries.
     modelErrorMarginC: number;
     minStdC: number;
+    // Hours over which the error margin doubles (horizon-aware scaling).
+    // effectiveMargin = MODEL_ERROR_MARGIN_C × (1 + hoursToResolution / horizonScaleFactor)
+    // At 96h (default), margin grows 75% over a 72h forecast window.
+    horizonScaleFactor: number;
   };
   risk: {
     maxBetPerMarket: number;
@@ -89,6 +93,7 @@ export function loadConfig(opts: { allowPartial?: boolean } = {}): Config {
       maxPositionsPerCityDate: num("MAX_POSITIONS_PER_CITY_DATE", 1),
       modelErrorMarginC: num("MODEL_ERROR_MARGIN_C", 2.5),
       minStdC: num("MIN_STD_C", 1.0),
+      horizonScaleFactor: num("HORIZON_SCALE_FACTOR", 96),
     },
     risk: {
       maxBetPerMarket: num("MAX_BET_PER_MARKET", 5),
