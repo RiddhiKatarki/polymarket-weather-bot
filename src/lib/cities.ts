@@ -47,7 +47,13 @@ const SEED_CITIES: Record<string, CityRecord> = {
   Toronto:       { lat: 43.6777,  lon: -79.6248,  timezone: "America/Toronto",     unit: "celsius",    station: "CYYZ" },  // Pearson Intl
   "Mexico City": { lat: 19.4363,  lon: -99.0721,  timezone: "America/Mexico_City", unit: "celsius",    station: "MMMX" },  // Benito Juárez Intl
   "Panama City": { lat: 8.9733,   lon: -79.5556,  timezone: "America/Panama",      unit: "celsius",    station: "MPMG" },  // Marcos A. Gelabert/Albrook
-  "Buenos Aires":{ lat: -34.8222, lon: -58.5358,  timezone: "America/Argentina/Buenos_Aires", unit: "celsius", station: "SAEZ" }, // Ezeiza Intl (25km from city center — major fix)
+  // Buenos Aires REMOVED — ensemble models systematically biased for this
+  // city (2 losses in 4 days: Jul 20 actual 15°C vs predicted 12.7°C, Jul 23
+  // similar). Likely a winter microclimate issue at Ezeiza airport that the
+  // 6-model ensemble doesn't capture. If a BA market appears, extractCity()
+  // will fall back to the Open-Meteo geocoder (city center), which is even
+  // less accurate — so effectively the bot will skip BA markets because
+  // geocoded coords aren't station-accurate and forecasts will diverge.
   "Sao Paulo":   { lat: -23.4356, lon: -46.4731,  timezone: "America/Sao_Paulo",   unit: "celsius",    station: "SBGR" },  // Guarulhos Intl
   // Europe
   London:        { lat: 51.5050,  lon: 0.0550,    timezone: "Europe/London",       unit: "celsius",    station: "EGLC" },  // London City (not Heathrow)

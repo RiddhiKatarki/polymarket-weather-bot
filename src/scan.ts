@@ -182,6 +182,18 @@ async function runScan(): Promise<void> {
             });
             continue;
           }
+          // Strategy cap: enforce STRATEGY_MAX_ENTRY_PRICE on the LIVE fill
+          // price, not just Gamma's stale price. The live best ask can drift
+          // above the strategy cap between scan and execution. Without this
+          // check, the bot enters at prices the strategy explicitly rejected
+          // (root cause of the BA Jul 23 loss at $0.98 despite 0.97 cap).
+          if (fillPrice >= config.strategy.maxEntryPrice) {
+            cycleLog(cycleId, `intent rejected — live ask ${fillPrice} >= strategy max entry ${config.strategy.maxEntryPrice}`, {
+              tokenId: finalIntent.tokenId,
+              gammaPrice: finalIntent.price,
+            });
+            continue;
+          }
         } catch (e) {
           cycleLog(cycleId, `book fetch failed — using strategy price`, {
             tokenId: finalIntent.tokenId,
@@ -191,13 +203,10 @@ async function runScan(): Promise<void> {
       }
       // Defensive: never submit above PM max even without a book fetch
       if (fillPrice > PM_MAX_PRICE) fillPrice = PM_MAX_PRICE;
-      // Defensive: never submit above PM max even without a book fetch
-      if (fillPrice > PM_MAX_PRICE) fillPrice = PM_MAX_PRICE;
 
       // 4b. Recompute size at live fill price, capped by remaining balance
       const cappedByBet = Math.floor((config.risk.maxBetPerMarket / fillPrice) * 100) / 100;
-      let size = Math.max(finalIntent.size, cappedByBet);
-      size = Math.min(size, cappedByBet);
+      let size = Math.min(finalIntent.size, cappedByBet);
       const notional = size * fillPrice;
       if (notional > availableUsdc) {
         size = Math.floor((availableUsdc / fillPrice) * 100) / 100;
