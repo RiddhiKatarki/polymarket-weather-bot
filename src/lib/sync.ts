@@ -241,6 +241,8 @@ interface DataApiPosition {
 export interface PositionSyncResult {
   added: Position[];
   removed: string[]; // tokenIds removed
+  corrected: number; // count of size corrections from API ground truth
+  deduplicated: number; // count of duplicate entries merged
 }
 
 /**
@@ -249,6 +251,8 @@ export interface PositionSyncResult {
  *   2. Compare with positions.json
  *   3. Add untracked positions (late fills, manual trades)
  *   4. Remove phantom positions (already resolved/closed)
+ *   5. Correct size mismatches (phantom sizes from old partial-fill bug)
+ *   6. Deduplicate entries (same tokenId appearing more than once)
  */
 export async function syncPositions(
   funderAddress: string,
@@ -256,6 +260,8 @@ export async function syncPositions(
 ): Promise<PositionSyncResult> {
   const added: Position[] = [];
   const removed: string[] = [];
+  let corrected = 0;
+  let deduplicated = 0;
 
   try {
     const resp = await fetch(
@@ -264,11 +270,11 @@ export async function syncPositions(
     );
     if (!resp.ok) {
       log.warn("syncPositions: Data API error", { status: resp.status });
-      return { added, removed };
+      return { added, removed, corrected, deduplicated };
     }
     const apiPositions = (await resp.json()) as DataApiPosition[];
 
-    // Build set of tracked tokenIds
+    // Build map of tracked tokenIds
     const trackedTokenIds = new Set(currentPositions.map((p) => p.tokenId));
 
     // Find untracked positions (in API but not in positions.json)
@@ -316,11 +322,81 @@ export async function syncPositions(
         });
       }
     }
+
+    // ── Correct size mismatches from API ground truth ───────────────────
+    // Old code recorded full submitted size (e.g., 5.26) when only partial
+    // filled (e.g., 2.0). The API shows the true on-chain amount.
+    for (const pos of currentPositions) {
+      const apiPos = apiPositions.find((a) => a.asset === pos.tokenId);
+      if (!apiPos || apiPos.redeemable || apiPos.size <= 0) continue;
+
+      const sizeDiff = Math.abs(apiPos.size - pos.size);
+      if (sizeDiff > 0.1) {
+        log.info("syncPositions: correcting size mismatch", {
+          tokenId: pos.tokenId.slice(0, 20),
+          question: pos.question?.slice(0, 50),
+          oldSize: pos.size,
+          newSize: apiPos.size,
+          oldCost: pos.cost.toFixed(4),
+          newCost: (apiPos.avgPrice * apiPos.size).toFixed(4),
+        });
+        pos.size = apiPos.size;
+        pos.cost = apiPos.avgPrice * apiPos.size;
+        pos.entryPrice = apiPos.avgPrice;
+        corrected++;
+      }
+    }
+
+    // ── Deduplicate: same tokenId appearing more than once ───────────────
+    // Can happen when syncOrders detects a late fill and creates a new entry
+    // while the old phantom entry (wrong size) is still in positions.json.
+    // Keep one entry per tokenId: correct size from API, preserve metadata
+    // from whichever entry has the better (non-generic) question/city.
+    const seen = new Map<string, Position>();
+    const toRemove: number[] = [];
+    for (let i = 0; i < currentPositions.length; i++) {
+      const pos = currentPositions[i];
+      const existing = seen.get(pos.tokenId);
+      if (!existing) {
+        seen.set(pos.tokenId, pos);
+      } else {
+        // Duplicate — prefer the entry with richer metadata
+        const hasRichMetadata =
+          pos.question &&
+          pos.question !== "synced from API" &&
+          pos.question !== "untracked order";
+        if (hasRichMetadata) {
+          // Copy metadata from the richer entry into the kept one
+          existing.question = pos.question;
+          existing.city = pos.city;
+          existing.targetDate = pos.targetDate;
+          existing.conditionId = pos.conditionId;
+          existing.tickSize = pos.tickSize;
+          existing.negRisk = pos.negRisk;
+        }
+        // Re-check API for ground-truth size on the merged entry
+        const apiPos = apiPositions.find((a) => a.asset === pos.tokenId);
+        if (apiPos && !apiPos.redeemable && apiPos.size > 0) {
+          existing.size = apiPos.size;
+          existing.cost = apiPos.avgPrice * apiPos.size;
+          existing.entryPrice = apiPos.avgPrice;
+        }
+        toRemove.push(i);
+        deduplicated++;
+      }
+    }
+    // Remove duplicates in reverse order to preserve indices
+    for (let i = toRemove.length - 1; i >= 0; i--) {
+      currentPositions.splice(toRemove[i], 1);
+    }
+    if (deduplicated > 0) {
+      log.info("syncPositions: deduplicated positions", { count: deduplicated });
+    }
   } catch (e) {
     log.warn("syncPositions failed", {
       error: e instanceof Error ? e.message : String(e),
     });
   }
 
-  return { added, removed };
+  return { added, removed, corrected, deduplicated };
 }

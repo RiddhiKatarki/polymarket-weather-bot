@@ -92,7 +92,13 @@ async function runMonitor(): Promise<void> {
         (p) => !posSync.removed.includes(p.tokenId),
       );
     }
-    if ((posSync.added.length > 0 || posSync.removed.length > 0) && !config.dryRun) {
+    if (posSync.corrected > 0) {
+      cycleLog(cycleId, `position sync: ${posSync.corrected} size correction(s) from API ground truth`);
+    }
+    if (posSync.deduplicated > 0) {
+      cycleLog(cycleId, `position sync: ${posSync.deduplicated} duplicate(s) merged`);
+    }
+    if ((posSync.added.length > 0 || posSync.removed.length > 0 || posSync.corrected > 0 || posSync.deduplicated > 0) && !config.dryRun) {
       savePositions(positions);
     }
   } catch (e) {
