@@ -55,6 +55,7 @@ export interface Config {
     maxPositionPerMarket: number;
     dailyLossStop: number;
     maxConcurrentMarkets: number;
+    maxPerRegion: number;
     minPrice: number;
     maxPrice: number;
     minOrderSize: number;
@@ -100,6 +101,7 @@ export function loadConfig(opts: { allowPartial?: boolean } = {}): Config {
       maxPositionPerMarket: num("MAX_POSITION_PER_MARKET", 25),
       dailyLossStop: num("DAILY_LOSS_STOP", 20),
       maxConcurrentMarkets: num("MAX_CONCURRENT_MARKETS", 5),
+      maxPerRegion: num("MAX_PER_REGION", 3),
       minPrice: num("MIN_PRICE", 0.05),
       maxPrice: num("MAX_PRICE", 0.99),
       minOrderSize: num("MIN_ORDER_SIZE", 5),

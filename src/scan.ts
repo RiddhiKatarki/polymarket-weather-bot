@@ -421,6 +421,24 @@ function finalize(
   health.lastScanStatus = args.status;
   health.lastScanSkipReason = args.skipReason;
   if (args.balanceUsd !== undefined) health.usdcBalance = args.balanceUsd;
+
+  // Consecutive failure tracking + alerting
+  const isError = args.status === "error" || args.status === "balance_exhausted";
+  health.consecutiveFailures = isError
+    ? (health.consecutiveFailures ?? 0) + 1
+    : 0;
+  if (health.consecutiveFailures >= 3) {
+    log.error(`⚠ ALERT: ${health.consecutiveFailures} consecutive scan failures`, {
+      lastSkipReason: args.skipReason,
+      balanceUsd: args.balanceUsd,
+    });
+  }
+
+  // Balance alert
+  if (args.balanceUsd !== undefined && args.balanceUsd < 5) {
+    log.warn(`⚠ ALERT: balance low ($${args.balanceUsd.toFixed(2)})`);
+  }
+
   saveHealth(health);
 
   cycleLog(args.cycleId, `scan complete`, {

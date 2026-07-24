@@ -235,6 +235,16 @@ function finalizeMonitor(
   health.lastMonitorStatus = status;
   if (balanceUsd !== undefined) health.usdcBalance = balanceUsd;
   health.openPositions = checked;
+
+  // Consecutive failure tracking + alerting
+  const isError = status === "error";
+  health.consecutiveFailures = isError
+    ? (health.consecutiveFailures ?? 0) + 1
+    : 0;
+  if (health.consecutiveFailures >= 3) {
+    log.error(`⚠ ALERT: ${health.consecutiveFailures} consecutive monitor failures`);
+  }
+
   saveHealth(health);
   cycleLog(cycleId, "monitor complete", {
     startedAt,

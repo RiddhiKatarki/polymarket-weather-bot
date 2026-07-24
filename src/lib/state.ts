@@ -139,6 +139,7 @@ export interface HealthState {
   usdcBalance?: number;
   allowanceOk?: boolean;
   openPositions?: number;
+  consecutiveFailures?: number;
 }
 
 export function loadHealth(): HealthState {

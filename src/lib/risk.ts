@@ -2,6 +2,7 @@ import type { Config } from "../config.js";
 import type { OrderIntent } from "./polymarket-client.js";
 import type { PositionsState } from "./state.js";
 import { log } from "./logger.js";
+import { lookupCity } from "./cities.js";
 
 export interface RiskDecision {
   allowed: boolean;
@@ -153,6 +154,38 @@ export function evaluateWithConcurrency(
         ],
         capped: false,
       };
+    }
+  }
+
+  // Per-region concurrency cap: limit correlated exposure within a weather
+  // region. Cities in the same region share weather systems (heat domes,
+  // fronts) — a single model bias event can cause multiple simultaneous
+  // losses. Capping per-region prevents one bad weather day from cascading.
+  if (intent.side === "BUY" && intent.city && config.risk.maxPerRegion > 0) {
+    const cityRecord = lookupCity(intent.city);
+    const region = cityRecord?.region;
+    if (region) {
+      const heldMarketsInRegion = new Set(
+        state.positions
+          .filter((p) => {
+            if (!p.city) return false;
+            const pr = lookupCity(p.city);
+            return pr?.region === region;
+          })
+          .map((p) => p.conditionId),
+      );
+      const alreadyHeldInRegion = intent.conditionId
+        ? heldMarketsInRegion.has(intent.conditionId)
+        : false;
+      if (!alreadyHeldInRegion && heldMarketsInRegion.size >= config.risk.maxPerRegion) {
+        return {
+          allowed: false,
+          reasons: [
+            `maxPerRegion (${config.risk.maxPerRegion}) reached for region ${region}; cannot open new market`,
+          ],
+          capped: false,
+        };
+      }
     }
   }
 
