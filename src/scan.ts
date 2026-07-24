@@ -169,10 +169,13 @@ async function runScan(): Promise<void> {
             });
             continue;
           }
-          // Use the live best ask for the actual order (marketable GTC at ask)
-          if (finalIntent.side === "BUY" && book.asks.length > 0) {
-            const bestAsk = Number(book.asks[0].price);
-            if (Number.isFinite(bestAsk)) fillPrice = bestAsk;
+          // Use the simulated VWAP fill price (walks the book from best price).
+          // Previously this used book.asks[0] (the best ask) which was always
+          // 0.99 in weather markets — structurally unprofitable for NO-only.
+          // Now we use the simulated price, which finds the cheapest asks in
+          // the book (e.g., 0.92-0.96 levels hiding below the 0.99 top-of-book).
+          if (finalIntent.side === "BUY" && sim !== null && Number.isFinite(sim)) {
+            fillPrice = sim;
           }
           // Hard cap: PM rejects any price > 0.99. If best ask is above that,
           // there's no point submitting — the order can't fill. Skip.

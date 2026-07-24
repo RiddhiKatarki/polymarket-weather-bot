@@ -202,7 +202,12 @@ export function simulateFillPrice(
   side: "BUY" | "SELL",
   size: number,
 ): number | null {
-  const levels = side === "BUY" ? book.asks : book.bids;
+  // Sort asks ascending (lowest first) and bids descending (highest first)
+  // so we always walk from the best price. The CLOB API may return levels
+  // in arbitrary order — sorting ensures we fill at the best available prices.
+  const levels = side === "BUY"
+    ? [...book.asks].sort((a, b) => Number(a.price) - Number(b.price))
+    : [...book.bids].sort((a, b) => Number(b.price) - Number(a.price));
   let remaining = size;
   let weightedSum = 0;
   for (const lvl of levels) {
