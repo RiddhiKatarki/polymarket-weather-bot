@@ -309,4 +309,39 @@ export async function cancelAll(client: ClobClient): Promise<void> {
   }
 }
 
+export async function getOpenOrdersList(client: ClobClient): Promise<
+  { id: string; asset_id: string; side: string; original_size: string; size_matched: string; price: string; created_at: number; status: string }[]
+> {
+  try {
+    const orders = await client.getOpenOrders();
+    return orders as unknown as typeof orders extends infer T ? T : never;
+  } catch (e) {
+    log.warn("getOpenOrders failed", { error: e instanceof Error ? e.message : String(e) });
+    return [];
+  }
+}
+
+export async function cancelOrderById(client: ClobClient, orderId: string): Promise<boolean> {
+  try {
+    await client.cancelOrder({ orderID: orderId });
+    return true;
+  } catch (e) {
+    log.warn("cancelOrder failed", { orderId, error: e instanceof Error ? e.message : String(e) });
+    return false;
+  }
+}
+
+export async function getOrderTrades(
+  client: ClobClient,
+  assetId: string,
+): Promise<{ id: string; size: string; price: string; side: string; match_time: string; status: string }[]> {
+  try {
+    const trades = await client.getTrades({ asset_id: assetId });
+    return trades as unknown as typeof trades extends infer T ? T : never;
+  } catch (e) {
+    log.warn("getTrades failed", { assetId, error: e instanceof Error ? e.message : String(e) });
+    return [];
+  }
+}
+
 export { Side, OrderType };

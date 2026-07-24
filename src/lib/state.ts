@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ApiKeyCreds } from "@polymarket/clob-client-v2";
+import type { ApiKeyCreds, CreateOrderOptions } from "@polymarket/clob-client-v2";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const STATE_DIR = path.resolve(__dirname, "../../state");
@@ -69,8 +69,23 @@ export interface Position {
   orderId?: string;
 }
 
+export interface OpenOrderRecord {
+  orderId: string;
+  tokenId: string;
+  price: number;
+  size: number;           // remaining unfilled shares
+  conditionId: string;
+  city: string;
+  targetDate: string;
+  question: string;
+  tickSize: CreateOrderOptions["tickSize"];
+  negRisk: boolean;
+  postedAt: string;       // ISO timestamp
+}
+
 export interface PositionsState {
   positions: Position[];
+  openOrders: OpenOrderRecord[];   // resting GTC orders not yet fully filled
   realizedPnlToday: number;
   realizedPnlByDay: Record<string, number>;
   dayKey: string;
@@ -84,12 +99,13 @@ export function loadPositions(): PositionsState {
   const data = readJson<PositionsState | null>(POSITIONS_FILE, null);
   const today = todayKey();
   if (!data) {
-    return { positions: [], realizedPnlToday: 0, realizedPnlByDay: {}, dayKey: today };
+    return { positions: [], openOrders: [], realizedPnlToday: 0, realizedPnlByDay: {}, dayKey: today };
   }
   if (data.dayKey !== today) {
     data.dayKey = today;
     data.realizedPnlToday = 0;
   }
+  if (!data.openOrders) data.openOrders = [];
   return data;
 }
 

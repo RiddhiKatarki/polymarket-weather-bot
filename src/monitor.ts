@@ -19,6 +19,7 @@ import {
 } from "./lib/polymarket-client.js";
 import { shouldTakeProfit } from "./lib/tiers.js";
 import { reconcilePositions } from "./lib/reconcile.js";
+import { syncPositions } from "./lib/sync.js";
 
 function genCycleId(): string {
   return crypto.randomBytes(4).toString("hex");
@@ -77,6 +78,28 @@ async function runMonitor(): Promise<void> {
   let checked = 0;
   let exited = 0;
   let resolved = 0;
+
+  // ── Ground-truth sync: compare positions.json with Polymarket API ───
+  try {
+    const posSync = await syncPositions(config.polymarketFunder, positions.positions);
+    if (posSync.added.length > 0) {
+      cycleLog(cycleId, `position sync: ${posSync.added.length} untracked position(s) detected`);
+      positions.positions.push(...posSync.added);
+    }
+    if (posSync.removed.length > 0) {
+      cycleLog(cycleId, `position sync: ${posSync.removed.length} phantom position(s) removed`);
+      positions.positions = positions.positions.filter(
+        (p) => !posSync.removed.includes(p.tokenId),
+      );
+    }
+    if ((posSync.added.length > 0 || posSync.removed.length > 0) && !config.dryRun) {
+      savePositions(positions);
+    }
+  } catch (e) {
+    cycleLog(cycleId, `position sync failed (continuing to reconcile)`, {
+      error: e instanceof Error ? e.message : String(e),
+    });
+  }
 
   // ── Reconciliation: check for resolved markets ──────────────────────
   // Before monitoring for take-profit, check if any positions' markets

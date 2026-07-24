@@ -126,7 +126,13 @@ export function evaluateWithConcurrency(
   config: Config,
 ): RiskDecision {
   if (intent.side === "BUY" && intent.conditionId) {
-    const heldMarkets = new Set(state.positions.map((p) => p.conditionId));
+    // Count both filled positions AND resting open orders toward concurrency.
+    // A resting GTC order represents committed capital — if it fills later,
+    // the bot holds that position. Counting it prevents over-allocation.
+    const heldMarkets = new Set<string>([
+      ...state.positions.map((p) => p.conditionId),
+      ...(state.openOrders ?? []).map((o) => o.conditionId),
+    ]);
     const alreadyHeld = heldMarkets.has(intent.conditionId);
     if (!alreadyHeld && heldMarkets.size >= config.risk.maxConcurrentMarkets) {
       return {
@@ -165,15 +171,22 @@ export function evaluateWithConcurrency(
     const cityRecord = lookupCity(intent.city);
     const region = cityRecord?.region;
     if (region) {
-      const heldMarketsInRegion = new Set(
-        state.positions
+      const heldMarketsInRegion = new Set<string>([
+        ...state.positions
           .filter((p) => {
             if (!p.city) return false;
             const pr = lookupCity(p.city);
             return pr?.region === region;
           })
           .map((p) => p.conditionId),
-      );
+        ...(state.openOrders ?? [])
+          .filter((o) => {
+            if (!o.city) return false;
+            const pr = lookupCity(o.city);
+            return pr?.region === region;
+          })
+          .map((o) => o.conditionId),
+      ]);
       const alreadyHeldInRegion = intent.conditionId
         ? heldMarketsInRegion.has(intent.conditionId)
         : false;

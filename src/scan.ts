@@ -24,6 +24,7 @@ import {
   simulateFillPrice,
 } from "./lib/risk.js";
 import { getOrderBook } from "./lib/polymarket-client.js";
+import { syncOrders } from "./lib/sync.js";
 
 function genCycleId(): string {
   return crypto.randomBytes(4).toString("hex");
@@ -123,6 +124,21 @@ async function runScan(): Promise<void> {
 
     // ── 3. Strategy ─────────────────────────────────────────────────────────
     const positions = loadPositions();
+
+    // ── 2.5. Order sync — cancel stale orders, detect late fills ──────────
+    if (pmClient && !config.dryRun) {
+      try {
+        const sync = await syncOrders(pmClient, positions);
+        if (sync.cancelled > 0 || sync.lateFillsDetected > 0) {
+          cycleLog(cycleId, `order sync`, sync);
+          savePositions(positions);
+        }
+      } catch (e) {
+        cycleLog(cycleId, `order sync failed (continuing)`, {
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    }
     const strat = await runStrategy({
       config,
       markets: fetched.markets,
@@ -286,50 +302,75 @@ async function runScan(): Promise<void> {
       if (result.ok) {
         ordersPosted++;
 
-        // Extract ACTUAL fill price from the response, not our submitted limit.
-        // A GTC BUY at 0.99 can fill at 0.92 if the book has asks at 0.92.
-        // makingAmount = USDC spent, takingAmount = shares received (both 6 decimals).
-        // Actual price = makingAmount / takingAmount.
-        let actualFillPrice = liveIntent.price;
-        if (result.response?.makingAmount && result.response?.takingAmount) {
-          const made = Number(result.response.makingAmount);
-          const took = Number(result.response.takingAmount);
-          if (took > 0 && Number.isFinite(made) && Number.isFinite(took)) {
-            actualFillPrice = Math.round((made / took) * 10000) / 10000;
-          }
+        // Extract ACTUAL fill from the response — handles partial fills.
+        // makingAmount = USDC spent on IMMEDIATE fill
+        // takingAmount = shares received in IMMEDIATE fill
+        // If 0 shares filled, the order rests as GTC and we track it in openOrders.
+        const filledShares = Number(result.response?.takingAmount) || 0;
+        const filledCost = Number(result.response?.makingAmount) || 0;
+
+        if (filledShares > 0 && Number.isFinite(filledCost)) {
+          const actualFillPrice = Math.round((filledCost / filledShares) * 10000) / 10000;
+          availableUsdc -= filledCost;
+
+          cycleLog(cycleId, `order POSTED`, {
+            orderId: result.orderId,
+            tokenId: liveIntent.tokenId,
+            submittedPrice: liveIntent.price,
+            actualFillPrice,
+            filledSize: filledShares,
+            submittedSize: liveIntent.size,
+            cost: filledCost.toFixed(4),
+            partial: filledShares < liveIntent.size,
+          });
+
+          // Record ONLY the filled portion as a position
+          positions.positions.push({
+            conditionId: intentConditionId,
+            marketId: "",
+            marketSlug: "",
+            eventSlug: "",
+            question: intentQuestion,
+            city: intentCity,
+            targetDate: intentTargetDate,
+            tokenId: finalIntent.tokenId,
+            side: "NO",
+            entryPrice: actualFillPrice,
+            size: filledShares,
+            cost: filledCost,
+            tickSize: finalIntent.tickSize,
+            negRisk: finalIntent.negRisk ?? false,
+            openedAt: new Date().toISOString(),
+            orderId: result.orderId,
+          });
+        } else {
+          // Zero fill — order is resting, no position to record yet
+          cycleLog(cycleId, `order resting (no immediate fill)`, {
+            orderId: result.orderId,
+            tokenId: liveIntent.tokenId,
+            price: liveIntent.price,
+            size: liveIntent.size,
+          });
         }
-        const actualCost = actualFillPrice * liveIntent.size;
 
-        availableUsdc -= actualCost;
+        // Track the resting remainder (if any) in openOrders
+        const remainingSize = Math.round((liveIntent.size - filledShares) * 100) / 100;
+        if (remainingSize > 0.01 && result.orderId) {
+          positions.openOrders.push({
+            orderId: result.orderId,
+            tokenId: finalIntent.tokenId,
+            price: liveIntent.price,
+            size: remainingSize,
+            conditionId: intentConditionId,
+            city: intentCity,
+            targetDate: intentTargetDate,
+            question: intentQuestion,
+            tickSize: finalIntent.tickSize,
+            negRisk: finalIntent.negRisk ?? false,
+            postedAt: new Date().toISOString(),
+          });
+        }
 
-        cycleLog(cycleId, `order POSTED`, {
-          orderId: result.orderId,
-          tokenId: liveIntent.tokenId,
-          submittedPrice: liveIntent.price,
-          actualFillPrice,
-          size: liveIntent.size,
-          cost: actualCost.toFixed(4),
-        });
-
-        // Record the position with ACTUAL fill price
-        positions.positions.push({
-          conditionId: intentConditionId,
-          marketId: "",
-          marketSlug: "",
-          eventSlug: "",
-          question: intentQuestion,
-          city: intentCity,
-          targetDate: intentTargetDate,
-          tokenId: finalIntent.tokenId,
-          side: "NO",
-          entryPrice: actualFillPrice,
-          size: liveIntent.size,
-          cost: actualCost,
-          tickSize: finalIntent.tickSize,
-          negRisk: finalIntent.negRisk ?? false,
-          openedAt: new Date().toISOString(),
-          orderId: result.orderId,
-        });
         if (!config.dryRun) savePositions(positions);
       } else {
         cycleLog(cycleId, `order post FAILED`, {
