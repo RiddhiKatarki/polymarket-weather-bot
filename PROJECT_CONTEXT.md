@@ -459,7 +459,7 @@ Earlier history (in conversation logs but not committed):
 
 ## Owner Context
 
-- **GitHub**: RiddhiKatarki (cryptoridz@protonmail.com)
+- **GitHub**: RiddhiKatarki (riddhikatarki@gmail.com)
 - **Bankroll**: $50 USDC initial deposit (auto-wrapped to pUSD)
 - **Wallet**: EOA `0xb78eE6382d6C2937e53751c15eb3971ADb15EE03`, Funder `0x4Fce0C068Ae9E52e8afAeA51e5902BCc7327CBCF`
 - **Current host**: code-server in Antwerp, Belgium (geo-blocked)
