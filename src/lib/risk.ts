@@ -254,3 +254,24 @@ export function rejectOnSlippage(
   }
   return { reject: false };
 }
+
+/**
+ * Extract the genuine best (highest) bid from an order book.
+ *
+ * The Polymarket CLOB returns bid levels in non-standard order (sometimes
+ * lowest-first) — see commit b95134e for the same class of bug on the asks
+ * side. Naive `book.bids[0]` reads the WORST bid, not the best. This helper
+ * is the safe way to read top-of-book for trigger logic (take-profit,
+ * stop-loss). Mirrors the sort-first pattern of simulateFillPrice above but
+ * returns just the max instead of walking levels.
+ *
+ * Returns null for empty books. Skips NaN/non-finite prices defensively.
+ */
+export function getBestBid(book: { bids: { price: string }[] }): number | null {
+  let best = -Infinity;
+  for (const b of book.bids) {
+    const p = Number(b.price);
+    if (Number.isFinite(p) && p > best) best = p;
+  }
+  return best === -Infinity ? null : best;
+}

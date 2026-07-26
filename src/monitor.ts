@@ -19,6 +19,7 @@ import {
   postMarketSell,
 } from "./lib/polymarket-client.js";
 import { shouldStopLoss, shouldTakeProfit } from "./lib/tiers.js";
+import { getBestBid } from "./lib/risk.js";
 import { reconcilePositions } from "./lib/reconcile.js";
 import { syncPositions } from "./lib/sync.js";
 
@@ -295,9 +296,14 @@ async function runMonitor(): Promise<void> {
     let bestBid: number | null = null;
     try {
       const book = await getOrderBook(pmClient, pos.tokenId);
-      if (book.bids.length > 0) {
-        bestBid = Number(book.bids[0].price);
-      }
+      // Use getBestBid (max of all bid levels) — NOT book.bids[0].
+      // The Polymarket CLOB returns bids in non-standard order (sometimes
+      // lowest-first), so bids[0] reads the WORST bid. This is the same bug
+      // class fixed for asks in simulateFillPrice (commit b95134e); the
+      // monitor path was never patched and silently suppressed take-profit
+      // exits from day one. It only surfaced when the stop-loss consumer was
+      // added, causing false triggers on every position (incident 2026-07-26).
+      bestBid = getBestBid(book);
     } catch (e) {
       cycleLog(cycleId, `book fetch failed for position`, {
         tokenId: pos.tokenId,
@@ -309,6 +315,20 @@ async function runMonitor(): Promise<void> {
 
     if (bestBid === null) {
       cycleLog(cycleId, `no bids on book — holding`, { tokenId: pos.tokenId });
+      remaining.push(pos);
+      continue;
+    }
+
+    // Defensive: if bestBid is implausibly low relative to entry, the book
+    // data is almost certainly corrupt (reconcile.ts already removes resolved
+    // positions before this loop, so a genuine YES-resolution wouldn't reach
+    // here). Skip the trigger and alert loudly rather than risk a false exit.
+    // Threshold 0.05: weather NO bids don't legitimately drop below this
+    // except when resolved, and reconcile catches resolution first.
+    if (bestBid < 0.05 && pos.entryPrice >= 0.50) {
+      log.warn(`⚠ ALERT: implausible bestBid ${bestBid} for entry ${pos.entryPrice} — likely corrupt book data, skipping exit triggers`, {
+        tokenId: pos.tokenId, bestBid, entry: pos.entryPrice,
+      });
       remaining.push(pos);
       continue;
     }
