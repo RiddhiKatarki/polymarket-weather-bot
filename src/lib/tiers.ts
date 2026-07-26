@@ -76,3 +76,12 @@ export function decideNOOnly(input: TierInput): TierDecision {
 export function shouldTakeProfit(noBestBid: number, takeProfitPrice: number): boolean {
   return noBestBid >= takeProfitPrice;
 }
+
+/**
+ * Stop-loss trigger: if NO best bid <= stopLossPrice (default 0.50), exit.
+ * Mirror of shouldTakeProfit. At 0.50 the market says YES is a coin-flip —
+ * the original <=10% P(YES) thesis is broken, so crystallize and free the slot.
+ */
+export function shouldStopLoss(noBestBid: number, stopLossPrice: number): boolean {
+  return noBestBid <= stopLossPrice;
+}

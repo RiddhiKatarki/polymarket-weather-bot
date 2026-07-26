@@ -126,7 +126,7 @@ export interface ExitRecord {
   cost: number;
   proceeds: number;
   pnl: number;
-  reason: "take_profit" | "resolution_no" | "resolution_yes" | "manual";
+  reason: "take_profit" | "resolution_no" | "resolution_yes" | "stop_loss" | "manual";
   exitedAt: string;
 }
 

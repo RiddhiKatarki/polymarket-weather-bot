@@ -58,9 +58,13 @@ export interface Config {
     maxPerRegion: number;
     minPrice: number;
     maxPrice: number;
-    minOrderSize: number;
-    maxSlippage: number;
-  };
+      minOrderSize: number;
+      maxSlippage: number;
+      // If NO best bid drops to or below this, FAK sell to cap realized loss.
+      // Mirror of takeProfitPrice. Default 0.50 = coin-flip threshold (once
+      // the market says YES is >=50% likely, the original <=10% thesis is broken).
+      stopLossPrice: number;
+    };
   dryRun: boolean;
 }
 
@@ -106,6 +110,7 @@ export function loadConfig(opts: { allowPartial?: boolean } = {}): Config {
       maxPrice: num("MAX_PRICE", 0.99),
       minOrderSize: num("MIN_ORDER_SIZE", 5),
       maxSlippage: num("MAX_SLIPPAGE", 0.02),
+      stopLossPrice: num("STOP_LOSS_PRICE", 0.50),
     },
     dryRun: bool("DRY_RUN", true),
   };
