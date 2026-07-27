@@ -1,4 +1,5 @@
-import { allCityNames, geocodeCity, lookupCity, type CityRecord } from "./cities.js";
+import { allCityNames, geocodeCity, isCityBlocked, lookupCity, type CityRecord } from "./cities.js";
+import { log } from "./logger.js";
 
 // ── Regex: which questions count as "highest temperature" markets? ──────────
 //
@@ -194,6 +195,12 @@ export async function extractCity(
   const lower = question.toLowerCase();
   for (const cityName of allCityNames()) {
     if (lower.includes(cityName.toLowerCase())) {
+      // Blocklist check: even if a blocked city is in seeds or has been
+      // re-added to the cache by a prior run, refuse to return it.
+      if (isCityBlocked(cityName)) {
+        log.warn(`Blocked city in question, skipping`, { city: cityName, question: question.slice(0, 60) });
+        return null;
+      }
       const record = lookupCity(cityName);
       if (record) return { name: cityName, record };
     }
@@ -205,6 +212,12 @@ export async function extractCity(
     const candidate = m[1].trim();
     // Filter out obvious non-cities
     if (/^(the|a|an|this|that|which|what|when|where|today|tomorrow|january|february|march|april|may|june|july|august|september|october|november|december)/i.test(candidate)) {
+      return null;
+    }
+    // Blocklist check: refuse to geocode a blocked city (prevents Open-Meteo
+    // from re-discovering and caching it — the bypass that caused the BA incident).
+    if (isCityBlocked(candidate)) {
+      log.warn(`Blocked city in question (geocoder fallback), skipping`, { city: candidate, question: question.slice(0, 60) });
       return null;
     }
     const record = await geocodeCity(candidate);

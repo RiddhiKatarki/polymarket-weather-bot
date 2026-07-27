@@ -100,12 +100,55 @@ const SEED_CITIES: Record<string, CityRecord> = {
   Wellington:    { lat: -41.3272, lon: 174.8053,  timezone: "Pacific/Auckland",    unit: "celsius",    station: "NZWN",  region: "Pacific" },
 };
 
+// Cities explicitly blocked from trading — known systematic ensemble bias or
+// repeated losses that the model can't capture. Checked in extractCity() before
+// seed lookup AND geocoding, and filtered from the cache on load so stale cached
+// entries don't bypass the block.
+//
+// IMPORTANT: removing a city from SEED_CITIES is NOT sufficient to block it.
+// The Open-Meteo geocoder fallback in extractCity() will re-discover and cache
+// the city, bypassing the seed removal (see BA incident: traded 4x after seed
+// removal in commit 02cf81c, ~$15 in losses). This blocklist is the only
+// reliable mechanism.
+const BLOCKED_CITIES = new Set<string>([
+  "Buenos Aires",  // Ezeiza airport winter microclimate bias; 2+ ensemble losses (Jul 20, Jul 23)
+]);
+
+/**
+ * Returns true if the city is on the blocklist (case-insensitive).
+ * Use in extractCity() to skip both seed matches and geocoder fallback.
+ */
+export function isCityBlocked(name: string): boolean {
+  const lower = name.toLowerCase();
+  for (const blocked of BLOCKED_CITIES) {
+    if (blocked.toLowerCase() === lower) return true;
+  }
+  return false;
+}
+
 function loadCitiesCache(): Record<string, CityRecord> {
   try {
     if (fs.existsSync(CITIES_FILE)) {
       const raw = fs.readFileSync(CITIES_FILE, "utf-8");
       const data = JSON.parse(raw) as Record<string, CityRecord>;
-      return { ...SEED_CITIES, ...data };
+      // Drop any blocked cities from the persisted cache. Stale cached entries
+      // would bypass the blocklist (cache is spread on top of seeds below).
+      // This cleans up entries from previous runs before BLOCKED_CITIES existed.
+      const filtered: Record<string, CityRecord> = {};
+      let dropped = 0;
+      for (const [k, v] of Object.entries(data)) {
+        if (isCityBlocked(k)) {
+          dropped++;
+          continue;
+        }
+        filtered[k] = v;
+      }
+      if (dropped > 0) {
+        log.warn(`Dropped ${dropped} blocked cities from cache`, {
+          cities: Object.keys(data).filter(k => isCityBlocked(k)),
+        });
+      }
+      return { ...SEED_CITIES, ...filtered };
     }
   } catch (e) {
     log.warn("Failed to load cities cache, using seed only", {
