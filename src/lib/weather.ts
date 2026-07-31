@@ -226,9 +226,16 @@ export function computeEnsembleProbability(
   // kernel (representing each model's own uncertainty), while the error margin
   // accounts for systematic bias. KDE preserves multimodality through per-member
   // centering — the sigma width doesn't affect that structural advantage.
-  const observedStdC = convertUnit(ensemble.std, ensemble.unit, "C");
+  //
+  // NOTE: use convertDelta (not convertUnit) for std and sigma — these are
+  // SPREADS, not absolute temperatures. convertUnit would add the +32 offset,
+  // inflating sigma for F markets and making every bracket look equally
+  // unlikely. This was the root cause of the NYC 74-75°F loss (P(YES) showed
+  // 2.1% when the correct value was 12.9% — ensemble mean was INSIDE the
+  // bracket but the +32-inflated sigma smeared probability mass away from it).
+  const observedStdC = convertDelta(ensemble.std, ensemble.unit, "C");
   const sigmaC = Math.sqrt(Math.max(observedStdC, minStdC) ** 2 + effectiveMarginC ** 2);
-  const sigma = convertUnit(sigmaC, "C", thresholdUnit);
+  const sigma = convertDelta(sigmaC, "C", thresholdUnit);
 
   // Define the YES-bracket [lo, hi] in the threshold's unit
   let lo: number;
@@ -287,9 +294,13 @@ export function computeVerdict(
 
   // Agreement check first
   if (primary && ensemble) {
-    const primaryInEns = convertUnit(primary.temp, primary.unit, ensemble.unit);
-    const delta = Math.abs(primaryInEns - ensemble.mean);
-    if (delta > MAX_SOURCE_DELTA_C) return "uncertain";
+    // Convert both to Celsius before comparing — MAX_SOURCE_DELTA_C is in °C.
+    // Previously delta was computed in ensemble.unit (could be F), so F markets
+    // used a tighter 2.0°F (1.1°C) threshold instead of the intended 2.0°C (3.6°F).
+    const primaryInC = convertUnit(primary.temp, primary.unit, "C");
+    const ensembleMeanInC = convertUnit(ensemble.mean, ensemble.unit, "C");
+    const deltaC = Math.abs(primaryInC - ensembleMeanInC);
+    if (deltaC > MAX_SOURCE_DELTA_C) return "uncertain";
   }
 
   // Use ensemble mean as primary signal (more robust), fall back to primary
@@ -326,4 +337,22 @@ export function convertUnit(value: number, from: "F" | "C", to: "F" | "C"): numb
   if (from === to) return value;
   if (from === "C" && to === "F") return (value * 9) / 5 + 32;
   return ((value - 32) * 5) / 9;
+}
+
+/**
+ * Convert a temperature SPREAD (standard deviation, sigma, delta) between
+ * units. Unlike convertUnit, spreads do NOT get the +32 offset — only the
+ * scale factor (×9/5 or ×5/9). Using convertUnit on a spread is a bug: it
+ * adds 32 to what should be a pure scale conversion, inflating sigma for
+ * Fahrenheit markets and making every bracket look equally unlikely.
+ *
+ * Correct usage:
+ *   convertDelta(2.0, "F", "C") = 1.11  (a 2°F spread is 1.11°C)
+ *   convertDelta(3.28, "C", "F") = 5.90  (a 3.28°C sigma is 5.90°F)
+ *   convertUnit(20, "C", "F") = 68     (an absolute temperature)
+ */
+export function convertDelta(value: number, from: "F" | "C", to: "F" | "C"): number {
+  if (from === to) return value;
+  if (from === "C" && to === "F") return (value * 9) / 5;
+  return (value * 5) / 9;
 }
