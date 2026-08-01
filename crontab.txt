@@ -19,8 +19,10 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 MAILTO=""
 
 # Scan: every 2 hours — discover markets, place new BUY orders
-# Update the path below to match your actual repo location.
-0 */2 * * * cd /root/polymarket-weather-bot && flock -n /tmp/polymarket-scan.lock node dist/scan.js >> logs/cron-scan.log 2>&1
+0 */2 * * * cd /config/workspace/polymarket-weather-bot && flock -n /tmp/polymarket-scan.lock node dist/scan.js >> logs/cron-scan.log 2>&1
 
 # Monitor: every 15 minutes — check positions, FAK sell at bid when NO >= TAKE_PROFIT_PRICE
-*/15 * * * * cd /root/polymarket-weather-bot && flock -n /tmp/polymarket-monitor.lock node dist/monitor.js >> logs/cron-monitor.log 2>&1
+*/15 * * * * cd /config/workspace/polymarket-weather-bot && flock -n /tmp/polymarket-monitor.lock node dist/monitor.js >> logs/cron-monitor.log 2>&1
+
+# Rotate cron logs daily at 4am (mirrors bot.log rotation: 10MB, one backup, no compression)
+0 4 * * * cd /config/workspace/polymarket-weather-bot && bash scripts/rotate-logs.sh
