@@ -35,6 +35,13 @@ export interface Config {
   polymarketChainId: number;
   strategy: {
     maxHoursToResolution: number;
+    // Minimum hours to resolution before entering. Markets resolving sooner
+    // have extreme intraday order book volatility — live temperature readings
+    // push bids through stop-loss territory even when the final max temp won't
+    // hit the bracket. The Denver 72-73°F false stop (Aug 4) was entered
+    // ~1-2h before resolution; the bot was right (actual 74.4°F, NO won) but
+    // the stop fired on intraday panic at $0.493.
+    minHoursToResolution: number;
     takeProfitPrice: number;
     minBalanceUsd: number;
     maxEntryPrice: number;
@@ -92,6 +99,7 @@ export function loadConfig(opts: { allowPartial?: boolean } = {}): Config {
     polymarketChainId: num("POLYMARKET_CHAIN_ID", 137),
     strategy: {
       maxHoursToResolution: num("MAX_HOURS_TO_RESOLUTION", 72),
+      minHoursToResolution: num("MIN_HOURS_TO_RESOLUTION", 12),
       takeProfitPrice: num("TAKE_PROFIT_PRICE", 0.99),
       minBalanceUsd: num("MIN_BALANCE_USD", 5),
       maxEntryPrice: num("STRATEGY_MAX_ENTRY_PRICE", 0.97),

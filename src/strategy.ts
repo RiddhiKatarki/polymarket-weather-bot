@@ -113,6 +113,16 @@ export async function runStrategy(ctx: StrategyContext): Promise<StrategyResult>
       stats.skipReasons.already_past = (stats.skipReasons.already_past ?? 0) + 1;
       continue;
     }
+    // Also enforce a minimum — markets resolving too soon have extreme
+    // intraday order book volatility that can trigger false stop-losses.
+    // The Denver 72-73°F false stop (Aug 4) was entered ~1-2h before
+    // resolution; the bot was right (actual max 74.4°F, NO won) but the
+    // stop-loss fired on intraday panic at $0.493.
+    if (hoursToResolution < config.strategy.minHoursToResolution) {
+      stats.skipped++;
+      stats.skipReasons.too_close = (stats.skipReasons.too_close ?? 0) + 1;
+      continue;
+    }
 
     stats.parsedOk++;
 
@@ -150,6 +160,16 @@ export async function runStrategy(ctx: StrategyContext): Promise<StrategyResult>
     );
 
     // 6. NO-only tier decision
+    // C-market 1°C brackets have a flat P(YES) distribution (8-11% across
+    // every bracket) because the sigma spreads probability too evenly.
+    // Tighten to 8% for C-market brackets to skip marginal candidates.
+    // F-market 2°F brackets keep the 10% threshold — they have genuine
+    // variation and fewer false-positive losses.
+    // The 3 C-market losses (KL 9.2%, HK 8.3%, Wuhan 9.1%) all had
+    // P(YES) between 8-9.5% — this threshold would have skipped all three.
+    const isCMarketBracket = threshold.unit === "C" && (threshold.op === "==" || threshold.op === "between");
+    const maxProbYes = isCMarketBracket ? 0.08 : 0.10;
+
     const decision = decideNOOnly({
       yesPrice: m.yesPrice,
       noPrice: m.noPrice,
@@ -157,6 +177,7 @@ export async function runStrategy(ctx: StrategyContext): Promise<StrategyResult>
       verdict,
       threshold,
       maxEntryPrice: ctx.config.strategy.maxEntryPrice,
+      maxProbYes,
     });
 
     if (decision.action !== "BUY_NO") {

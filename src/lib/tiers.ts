@@ -15,6 +15,13 @@ export interface TierInput {
    * this are skipped (no edge left / PM cap blocks fills). Default 0.97.
    */
   maxEntryPrice?: number;
+  /**
+   * Maximum P(YES) to enter. Default 0.10. Tightened to 0.08 for C-market
+   * 1°C brackets where the flat sigma distribution makes every bracket
+   * look equally marginal (8-11%). The 3 C-market losses (KL 9.2%,
+   * HK 8.3%, Wuhan 9.1%) all had P(YES) between 8-9.5%.
+   */
+  maxProbYes?: number;
 }
 
 /**
@@ -45,10 +52,11 @@ export function decideNOOnly(input: TierInput): TierDecision {
   if (ourProbabilityYes === null) {
     return { action: "SKIP", reason: "no ensemble data" };
   }
-  if (ourProbabilityYes > 0.1) {
+  const maxProb = input.maxProbYes ?? 0.10;
+  if (ourProbabilityYes > maxProb) {
     return {
       action: "SKIP",
-      reason: `ensemble says YES is ${Math.round(ourProbabilityYes * 100)}% likely (want ≤10%)`,
+      reason: `ensemble says YES is ${Math.round(ourProbabilityYes * 100)}% likely (want ≤${Math.round(maxProb * 100)}%)`,
     };
   }
 
