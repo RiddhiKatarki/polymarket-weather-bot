@@ -21,6 +21,8 @@ import {
 import { shouldStopLoss, shouldTakeProfit } from "./lib/tiers.js";
 import { getBestBid } from "./lib/risk.js";
 import { lookupCity } from "./lib/cities.js";
+import { fetchMetarMaxSoFar } from "./lib/metar.js";
+import { extractThreshold, cToF, type Threshold } from "./lib/market-parser.js";
 import { reconcilePositions } from "./lib/reconcile.js";
 import { syncPositions } from "./lib/sync.js";
 
@@ -83,6 +85,42 @@ function hoursToLocalResolution(now: Date, targetDate: string, timezone?: string
   const offsetMs = timezone ? getTzOffsetMs(timezone, targetDate) : 0;
   const resolutionUtcMs = targetEndOfDayUtcMs - offsetMs;
   return (resolutionUtcMs - now.getTime()) / (1000 * 60 * 60);
+}
+
+/**
+ * Compute the gap (in °C) between the observed max temperature and the
+ * market bracket. Positive = outside bracket (safe). Zero = on the edge
+ * or inside bracket (at risk).
+ *
+ * For == markets: gap = |observedRounded - bracketValue| (in °C)
+ * For between markets: gap = 0 if inside, else distance to nearest edge (in °C)
+ * For >= / <= markets: gap = distance to threshold (in °C)
+ *
+ * The gap is always returned in Celsius so it can be compared against
+ * METAR_SAFE_DISTANCE_C regardless of the market's native unit.
+ */
+function computeGapC(maxTempC: number, threshold: Threshold): number {
+  const tempInMarketUnit =
+    threshold.unit === "C" ? maxTempC : cToF(maxTempC);
+  const tempRounded = Math.round(tempInMarketUnit);
+
+  if (threshold.op === "==") {
+    const gapMarketUnit = Math.abs(tempRounded - threshold.value);
+    return threshold.unit === "F" ? (gapMarketUnit * 5) / 9 : gapMarketUnit;
+  }
+
+  if (threshold.op === "between" && threshold.bracketLo !== undefined && threshold.bracketHi !== undefined) {
+    if (tempRounded >= threshold.bracketLo && tempRounded <= threshold.bracketHi) return 0;
+    const gapMarketUnit =
+      tempRounded < threshold.bracketLo
+        ? threshold.bracketLo - tempRounded
+        : tempRounded - threshold.bracketHi;
+    return threshold.unit === "F" ? (gapMarketUnit * 5) / 9 : gapMarketUnit;
+  }
+
+  // >= or <=
+  const gapMarketUnit = Math.abs(tempRounded - threshold.value);
+  return threshold.unit === "F" ? (gapMarketUnit * 5) / 9 : gapMarketUnit;
 }
 
 /**
@@ -405,8 +443,15 @@ async function runMonitor(): Promise<void> {
     // Stop-loss:   NO bid <= stopLossPrice   (default 0.50) — SUPPRESSED within
     //   stopLossDisableHours (default 18h) of local resolution. Near resolution,
     //   intraday order book volatility causes false stops on positions where the
-    //   weather thesis is still intact (Denver Aug 4 at T-8h, Chongqing Aug 8
-    //   at T-13h — both NO outcomes won at resolution).
+    //   weather thesis is still intact (Denver Aug 4 at T-8h, Wuhan Aug 5 at T-13h).
+    //
+    //   Within the disable window, a METAR thesis check refines the decision:
+    //   - If the observed max-so-far is safely outside the bracket (≥ safeDistance),
+    //     suppress the stop (thesis intact, false stop risk).
+    //   - If the observed max-so-far is near or inside the bracket (< safeDistance),
+    //     fire the stop (thesis genuinely at risk — e.g., Chongqing Aug 8 where
+    //     the temp hit 30°C).
+    //   - If METAR is unavailable, fall back to suppress (time-based behavior).
     let trigger: "take_profit" | "stop_loss" | null = null;
     if (shouldTakeProfit(bestBid, config.strategy.takeProfitPrice)) {
       trigger = "take_profit";
@@ -421,23 +466,84 @@ async function runMonitor(): Promise<void> {
         const tz = cityRecord?.timezone;
         const hrs = hoursToLocalResolution(new Date(), pos.targetDate, tz);
         if (hrs < disableHours) {
-          cycleLog(cycleId, `STOP-LOSS SUPPRESSED — within ${disableHours}h of resolution`, {
-            tokenId: pos.tokenId,
-            hoursToResolution: hrs.toFixed(1),
-            timezone: tz ?? "UTC fallback",
-            bestBid,
-            stopLossPrice: config.risk.stopLossPrice,
-            entry: pos.entryPrice,
-          });
-          remaining.push(pos);
-          continue;
+          // Within the disable window — check METAR before deciding.
+          const threshold = extractThreshold(pos.question);
+          let metarVerdict: "safe" | "at_risk" | "in_bracket" | "unavailable" = "unavailable";
+
+          if (cityRecord && threshold) {
+            const metar = await fetchMetarMaxSoFar(cityRecord, pos.targetDate, new Date());
+            if (metar.maxTempC !== null) {
+              const gapC = computeGapC(metar.maxTempC, threshold);
+              // Widen the safe distance by 1°C for station-mismatch cities (Hong Kong)
+              const safeDistanceC = metar.stationMismatch
+                ? config.risk.metarSafeDistanceC + 1.0
+                : config.risk.metarSafeDistanceC;
+
+              if (gapC <= 0) metarVerdict = "in_bracket";
+              else if (gapC <= safeDistanceC) metarVerdict = "at_risk";
+              else metarVerdict = "safe";
+
+              cycleLog(cycleId, `METAR thesis check`, {
+                tokenId: pos.tokenId,
+                icao: metar.icao,
+                maxSoFarC: metar.maxTempC,
+                bracket: threshold.display,
+                gapC: gapC.toFixed(2),
+                safeDistanceC: safeDistanceC.toFixed(1),
+                stationMismatch: metar.stationMismatch,
+                verdict: metarVerdict,
+                records: metar.recordCount,
+              });
+            } else {
+              cycleLog(cycleId, `METAR thesis check — unavailable`, {
+                tokenId: pos.tokenId,
+                icao: metar.icao,
+                error: metar.error,
+              });
+            }
+          }
+
+          if (metarVerdict === "safe") {
+            cycleLog(cycleId, `STOP-LOSS SUPPRESSED — METAR confirms thesis intact`, {
+              tokenId: pos.tokenId,
+              hoursToResolution: hrs.toFixed(1),
+              bestBid,
+              stopLossPrice: config.risk.stopLossPrice,
+            });
+            remaining.push(pos);
+            continue;
+          } else if (metarVerdict === "at_risk" || metarVerdict === "in_bracket") {
+            cycleLog(cycleId, `STOP-LOSS FIRING — METAR shows temp near/in bracket`, {
+              tokenId: pos.tokenId,
+              hoursToResolution: hrs.toFixed(1),
+              bestBid,
+              stopLossPrice: config.risk.stopLossPrice,
+              verdict: metarVerdict,
+            });
+            trigger = "stop_loss";
+          } else {
+            // METAR unavailable — fall back to time-based suppress (safe)
+            cycleLog(cycleId, `STOP-LOSS SUPPRESSED — METAR unavailable, time-based fallback`, {
+              tokenId: pos.tokenId,
+              hoursToResolution: hrs.toFixed(1),
+              timezone: tz ?? "UTC fallback",
+              bestBid,
+              stopLossPrice: config.risk.stopLossPrice,
+            });
+            remaining.push(pos);
+            continue;
+          }
         }
       }
-      trigger = "stop_loss";
-      cycleLog(cycleId, `STOP-LOSS trigger`, {
-        tokenId: pos.tokenId, bestBid, threshold: config.risk.stopLossPrice,
-        entry: pos.entryPrice, size: pos.size,
-      });
+
+      if (!trigger) {
+        // Outside the disable window (≥18h to resolution) — fire normally
+        trigger = "stop_loss";
+        cycleLog(cycleId, `STOP-LOSS trigger`, {
+          tokenId: pos.tokenId, bestBid, threshold: config.risk.stopLossPrice,
+          entry: pos.entryPrice, size: pos.size,
+        });
+      }
     }
 
     if (!trigger) {

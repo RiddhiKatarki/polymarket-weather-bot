@@ -139,7 +139,18 @@ For each open position, evaluated every 15 minutes in order:
 
 1. **Reconcile** — check Gamma for resolved markets; auto-detect and record P&L for closed positions.
 2. **Take-profit** — if best BID ≥ `TAKE_PROFIT_PRICE` (default 0.99) → FAK market sell all shares. **Always active**, even within the stop-loss disable window. Records realized P&L in `state/exits.json`.
-3. **Stop-loss** — if best BID ≤ `STOP_LOSS_PRICE` (default 0.50, VM runs 0.60) → FAK market sell. Caps maximum realized loss. Records reason `"stop_loss"` in exits. **Suppressed within `STOP_LOSS_DISABLE_HOURS` (default 18h) of local resolution** — near resolution, intraday order book volatility causes false stops on positions where the weather thesis is still intact (Denver Aug 4 at T-8h, Chongqing Aug 8 at T-13h — both NO outcomes won at resolution). The disable check is timezone-aware via `CityRecord.timezone`, falling back to UTC end-of-day for unknown cities. Take-profit remains active during the disable window.
+3. **Stop-loss** — if best BID ≤ `STOP_LOSS_PRICE` (default 0.50, VM runs 0.60) → FAK market sell. Caps maximum realized loss. Records reason `"stop_loss"` in exits. **Suppressed within `STOP_LOSS_DISABLE_HOURS` (default 18h) of local resolution** — near resolution, intraday order book volatility causes false stops on positions where the weather thesis is still intact.
+   
+   **Within the disable window, a METAR thesis check refines the decision:**
+   - Fetches live METAR observations from `aviationweather.gov` for the position's ICAO station
+   - Computes max-so-far temperature for the local target date (partial day, up to now)
+   - Compares against the market bracket using `METAR_SAFE_DISTANCE_C` (default 2.0°C):
+     - **Gap ≥ 2°C** (observed max safely outside bracket) → **suppress stop** (thesis intact)
+     - **Gap < 2°C** (observed max near bracket) → **fire stop** (thesis at risk)
+     - **Gap ≤ 0** (observed max inside bracket) → **fire stop** (thesis broken)
+   - For station-mismatch cities (Hong Kong VHHH vs HKO HQ), the safe distance is widened by 1°C to 3°C
+   - If METAR is unavailable (API down, station outage), falls back to time-based suppress (safe)
+   - Take-profit remains active during the disable window regardless of METAR verdict
 4. **Defensive guard** — if bestBid < 0.05 while entry ≥ 0.50, skip exit triggers and log a WARN ALERT (catches corrupt book data).
 
 Both take-profit and stop-loss use a shared `attemptExit()` helper that correctly handles partial FAK fills: records an exit for the filled portion and shrinks the position to the remaining shares so `MAX_CONCURRENT_MARKETS` stays accurate.
@@ -161,6 +172,7 @@ Both take-profit and stop-loss use a shared `attemptExit()` helper that correctl
 | `TAKE_PROFIT_PRICE` | 0.99 | 0.99 | Exit when NO bid reaches this |
 | `STOP_LOSS_PRICE` | 0.50 | **0.60** (VM) | Exit when NO bid drops to this |
 | `STOP_LOSS_DISABLE_HOURS` | 18 | 18 | Suppress stop-loss within this many hours of local resolution |
+| `METAR_SAFE_DISTANCE_C` | 2.0 | 2.0 | Min gap (°C) between observed max and bracket to suppress stop within disable window |
 | `MIN_BALANCE_USD` | 5 | 5 | Skip BUY cycle if balance below |
 | `MAX_HOURS_TO_RESOLUTION` | 72 | 72 | Skip markets resolving too far out |
 | `MODEL_ERROR_MARGIN_C` | 2.5 | 2.5 | Systematic model error margin (Gaussian bias term) |
@@ -276,6 +288,7 @@ MIN_ORDER_SIZE=5
 MAX_SLIPPAGE=0.10               # VM runs 0.10 (code default 0.02)
 STOP_LOSS_PRICE=0.60            # VM runs 0.60 (code default 0.50)
 STOP_LOSS_DISABLE_HOURS=18      # Suppress stop-loss within this many hours of resolution
+METAR_SAFE_DISTANCE_C=2.0      # Min gap (°C) to suppress stop within disable window
 
 DRY_RUN=true                    # MUST flip to false to trade live
 
@@ -371,11 +384,17 @@ HTTPS_PROXY=                    # Only if host is in geo-blocked region
 
 **Rationale**: `convertUnit` adds +32 when converting C→F, which is correct for absolute temperatures but wrong for spreads. Using it on sigma inflated the value from ~5.9°F to 37.9°F for Fahrenheit markets, making every bracket look equally unlikely (~1% P(YES) regardless of position). Fixed in commit `603936f`.
 
-### 14. Stop-loss disable within 18h of resolution
+### 14. Stop-loss disable within 18h of resolution + METAR thesis check
 
-**Decision**: Suppress the stop-loss when `hoursToLocalResolution < STOP_LOSS_DISABLE_HOURS` (default 18h). Take-profit remains active during the window.
+**Decision**: Suppress the stop-loss when `hoursToLocalResolution < STOP_LOSS_DISABLE_HOURS` (default 18h). Within that window, a METAR thesis check refines the decision: suppress only if the observed max-so-far is safely outside the bracket (≥ `METAR_SAFE_DISTANCE_C`, default 2.0°C); fire if near or inside the bracket.
 
-**Rationale**: Two false stop-losses (Denver Aug 4 at T-8h, Chongqing Aug 8 at T-13h) killed correct positions where the weather thesis was intact and NO ultimately won. Both were caused by intraday order book volatility as live temperature readings pushed bids through stop-loss territory. The 18h window covers both observed incidents with margin. Timezone-aware via `CityRecord.timezone`; falls back to UTC for unknown cities. The 8% C-market threshold already filters most genuine losses at entry, so the residual risk of a thesis break in the last 18h is small (~1-2% of trades).
+**Rationale**: The time-based disable alone can't distinguish "safely outside bracket" (false stop risk) from "bracket already hit" (genuine loss). METAR data from the same ICAO stations Polymarket uses for resolution provides the ground truth. Wuhan Aug 5 (3°C gap at stop time, NO won) would be correctly suppressed; Chongqing Aug 8 (2°C gap, temp later hit 30°C) would correctly fire. Denver Aug 4 (temp was inside bracket at stop time) would also correctly fire — the "false stop" was only false in hindsight because the temp later climbed out. The 2.0°C threshold aligns with `MODEL_ERROR_MARGIN_C` (2.5°C): if the observed max is within 2°C, the model's error margin could push it into the bracket. Hong Kong gets +1°C (3°C total) to account for the VHHH-vs-HKO-HQ spatial gap.
+
+### 15. `extractThreshold` between-market regex order
+
+**Decision**: The `between X-Y°F` pattern must be checked BEFORE the bare `X°F` pattern in `extractThreshold()`.
+
+**Rationale**: The bare `X°F` regex matches `73°F` in `between 72-73°F`, returning `==73°F` instead of `between 72-73°F`. This pre-existing bug didn't affect the probability model (which works regardless of op) but broke the METAR gap calculation for between-markets. Fixed by reordering patterns 3 and 4 in `market-parser.ts`.
 
 ---
 
@@ -502,7 +521,7 @@ Listed in rough priority order:
 1. **Reach 50+ post-fix trades** — evaluate hit rate against the ~79% break-even. If sustained ≥85%, scale concurrency and deposit more capital.
 2. **Scale concurrency (5→10) and bankroll** — increase `MAX_CONCURRENT_MARKETS`, `MAX_PER_REGION`, and `DAILY_LOSS_STOP` proportionally. Deposit more USDC to support the higher notional.
 3. **Thesis-break exit** — re-run the ensemble in the monitor cycle. If P(YES) has climbed significantly since entry (e.g., >25% absolute or >3× entry P(YES)), exit at market. Catches losses earlier and reduces false stop-losses.
-4. **Intraday METAR monitoring** — fetch live METAR observations in the monitor cycle (every 15 min) to check if the observed max temperature is approaching or has crossed the bracket. Would replace the crude 18h time-based stop-loss disable with a temperature-aware disable: keep the stop active if the observed temp is near the bracket, suppress if safely outside. Catches genuine thesis breaks (like Chongqing Aug 8 where the temperature actually hit 30°C) while preventing false stops (Denver/Wuhan where temps stayed well outside).
+4. **Intraday METAR monitoring** — IMPLEMENTED. The monitor now fetches live METAR observations within the 18h stop-loss disable window to check if the observed max temperature is approaching or has crossed the bracket. Replaces the crude time-based-only disable with a temperature-aware decision: suppress if safely outside bracket, fire if near/inside.
 5. **Resting limit orders at 0.99 fallback** — when best ask > 0.99, place a passive GTC at 0.99 to catch market-sell flow (currently skipped).
 6. **Optional: contrarian trades** — re-enable YES-side bets in `tiers.ts` when the ensemble confirms an outcome. The backtested alpha lives here.
 7. **Optional: early take-profit at 0.97** — faster capital recycling at a small marginal cost.

@@ -79,6 +79,14 @@ export interface Config {
       // to disable the feature entirely. Timezone-aware via CityRecord.timezone;
       // falls back to UTC end-of-day for unknown cities.
       stopLossDisableHours: number;
+      // Within the stop-loss disable window, fetch live METAR observations to
+      // check whether the observed max temperature is approaching or has crossed
+      // the market bracket. If the gap (in °C) between observed max and bracket
+      // is ≥ this threshold, the stop is suppressed (thesis intact). If the gap
+      // is < this threshold, the stop fires (thesis at risk). For station-mismatch
+      // cities (Hong Kong), 1°C is added to account for spatial distance.
+      // Default 2.0°C aligns with MODEL_ERROR_MARGIN_C (2.5°C).
+      metarSafeDistanceC: number;
     };
   dryRun: boolean;
 }
@@ -128,6 +136,7 @@ export function loadConfig(opts: { allowPartial?: boolean } = {}): Config {
       maxSlippage: num("MAX_SLIPPAGE", 0.02),
       stopLossPrice: num("STOP_LOSS_PRICE", 0.50),
       stopLossDisableHours: num("STOP_LOSS_DISABLE_HOURS", 18),
+      metarSafeDistanceC: num("METAR_SAFE_DISTANCE_C", 2.0),
     },
     dryRun: bool("DRY_RUN", true),
   };

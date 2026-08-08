@@ -82,6 +82,7 @@ export async function fetchMetarMaxTemp(
   city: CityRecord,
   targetDate: string,
   now: Date = new Date(),
+  partialDay: boolean = false,
 ): Promise<MetarResult> {
   const icao = getMetarIcao(city);
   if (!icao) {
@@ -146,10 +147,14 @@ export async function fetchMetarMaxTemp(
     const dayEndUtcMs = dayStartUtcMs + 24 * 60 * 60 * 1000;
 
     // Filter records to the local day
+    // If partialDay=true, also filter to obsTime <= now (max-so-far for intraday monitoring)
+    const nowMs = now.getTime();
     const dayRecords = data.filter((m) => {
       if (!m.obsTime) return false;
       const t = m.obsTime * 1000;
-      return t >= dayStartUtcMs && t < dayEndUtcMs;
+      if (t < dayStartUtcMs || t >= dayEndUtcMs) return false;
+      if (partialDay && t > nowMs) return false;
+      return true;
     });
 
     if (dayRecords.length === 0) {
@@ -201,4 +206,22 @@ export async function fetchMetarMaxTemp(
       error: e instanceof Error ? e.message : String(e),
     };
   }
+}
+
+/**
+ * Fetch the max temperature observed SO FAR today (partial day).
+ * Used by the monitor's intraday thesis check: if the observed max is
+ * safely outside the bracket, the stop-loss is suppressed even within
+ * the 18h disable window. If the observed max is near or inside the
+ * bracket, the stop fires — the thesis is genuinely at risk.
+ *
+ * Same as fetchMetarMaxTemp with partialDay=true: filters METAR records
+ * to the local target date AND to obsTime <= now.
+ */
+export async function fetchMetarMaxSoFar(
+  city: CityRecord,
+  targetDate: string,
+  now: Date = new Date(),
+): Promise<MetarResult> {
+  return fetchMetarMaxTemp(city, targetDate, now, true);
 }

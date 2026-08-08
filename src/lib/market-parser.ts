@@ -70,7 +70,25 @@ export function extractThreshold(question: string): Threshold | null {
     return { value, unit, op, display: formatThreshold(value, unit, op) };
   }
 
-  // Pattern 3: bare "X°F" near context words
+  // Pattern 3: range "between X-Y°F" (2-degree Fahrenheit brackets)
+  // Must be checked BEFORE Pattern 4 (bare "X°F"), otherwise "between 72-73°F"
+  // is parsed as "==73°F" — Pattern 4 matches "73°F" and never sees "between".
+  m = question.match(/between\s+(\d+)\s*[-–]\s*(\d+)\s*°?([FC])/i);
+  if (m) {
+    const lo = Number(m[1]);
+    const hi = Number(m[2]);
+    const unit = m[3].toUpperCase() as "F" | "C";
+    return {
+      value: lo,
+      unit,
+      op: "between",
+      display: `${lo}-${hi}${unit === "F" ? "°F" : "°C"}`,
+      bracketLo: lo,
+      bracketHi: hi,
+    };
+  }
+
+  // Pattern 4: bare "X°F" near context words
   m = question.match(/(\d+\.?\d*)\s*°([FC])/i);
   if (m) {
     const value = Number(m[1]);
@@ -88,22 +106,6 @@ export function extractThreshold(question: string): Threshold | null {
     // e.g., "Will the highest temperature in London be 23°C on July 20?"
     // This is a bracket market where only this exact degree resolves YES.
     return { value, unit, op: "==", display: `=${value}${unit === "F" ? "°F" : "°C"}` };
-  }
-
-  // Pattern 4: range "between X-Y°F" (2-degree Fahrenheit brackets)
-  m = question.match(/between\s+(\d+)\s*[-–]\s*(\d+)\s*°?([FC])/i);
-  if (m) {
-    const lo = Number(m[1]);
-    const hi = Number(m[2]);
-    const unit = m[3].toUpperCase() as "F" | "C";
-    return {
-      value: lo,
-      unit,
-      op: "between",
-      display: `${lo}-${hi}${unit === "F" ? "°F" : "°C"}`,
-      bracketLo: lo,
-      bracketHi: hi,
-    };
   }
 
   return null;
