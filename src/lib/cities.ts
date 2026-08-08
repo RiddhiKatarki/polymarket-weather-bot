@@ -17,6 +17,12 @@ export interface CityRecord {
   // "highest temperature" markets for this city. Undefined for cities where
   // no Polymarket market exists yet or the station is unknown.
   station?: string;
+  // ICAO code for METAR API queries (aviationweather.gov). Only set when the
+  // METAR station differs from the Polymarket resolution station. Currently
+  // only Hong Kong: Polymarket resolves via HKO HQ (weather.gov.hk) but the
+  // nearest METAR station is VHHH (HK Intl Airport, 25km away). For all other
+  // cities, the METAR API uses `station` directly (same ICAO, same data).
+  metarStation?: string;
   // Weather region for per-region concurrency caps. Cities in the same region
   // share correlated weather systems (heat domes, fronts) — capping per-region
   // exposure prevents a single weather event from causing multiple simultaneous
@@ -85,7 +91,7 @@ const SEED_CITIES: Record<string, CityRecord> = {
   // East Asia (heat dome / monsoon correlation — highest risk region)
   Tokyo:         { lat: 35.5494,  lon: 139.7798,  timezone: "Asia/Tokyo",          unit: "celsius",    station: "RJTT",  region: "EastAsia" },
   Seoul:         { lat: 37.4602,  lon: 126.4407,  timezone: "Asia/Seoul",          unit: "celsius",    station: "RKSI",  region: "EastAsia" },
-  "Hong Kong":   { lat: 22.3032,  lon: 114.1736,  timezone: "Asia/Hong_Kong",      unit: "celsius",    station: "HKO",   region: "EastAsia" },
+  "Hong Kong":   { lat: 22.3032,  lon: 114.1736,  timezone: "Asia/Hong_Kong",      unit: "celsius",    station: "HKO",   metarStation: "VHHH", region: "EastAsia" },
   Shanghai:      { lat: 31.1443,  lon: 121.8083,  timezone: "Asia/Shanghai",       unit: "celsius",    station: "ZSPD",  region: "EastAsia" },
   Beijing:       { lat: 40.0801,  lon: 116.5846,  timezone: "Asia/Shanghai",       unit: "celsius",    station: "ZBAA",  region: "EastAsia" },
   Taipei:        { lat: 25.0697,  lon: 121.5519,  timezone: "Asia/Taipei",         unit: "celsius",    station: "RCSS",  region: "EastAsia" },

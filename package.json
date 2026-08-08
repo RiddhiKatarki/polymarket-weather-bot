@@ -14,6 +14,7 @@
     "scan:dry": "DRY_RUN=true node dist/scan.js",
     "monitor": "node dist/monitor.js",
     "monitor:dry": "DRY_RUN=true node dist/monitor.js",
+    "verify": "node dist/verify.js",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

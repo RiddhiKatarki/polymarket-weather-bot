@@ -66,7 +66,8 @@ Reference strategy was adapted from [RiddhiKatarki/polymarket-weather-dashboard]
 | File | Cron | Purpose |
 |---|---|---|
 | `src/scan.ts` | `0 */2 * * *` | Discover markets, run strategy, sync open orders, post BUY orders |
-| `src/monitor.ts` | `*/15 * * * *` | Sync positions with Data API, reconcile resolved markets, take-profit exits at ≥0.99, stop-loss exits at ≤0.60 |
+| `src/monitor.ts` | `*/15 * * * *` | Sync positions with Data API, reconcile resolved markets, take-profit exits at ≥0.99, stop-loss exits at ≤0.60 (suppressed within 18h of resolution) |
+| `src/verify.ts` | manual | Post-hoc trade verification — fetches METAR actuals + Polymarket resolutions for all exits in `state/exits.json`, classifies each trade (correct, false stop, genuine loss) |
 
 Both use `flock -n /tmp/polymarket-*.lock` to prevent overlapping runs.
 
@@ -78,6 +79,7 @@ Both use `flock -n /tmp/polymarket-*.lock` to prevent overlapping runs.
 4. **Polygon RPC** — `1rpc.io/matic` — direct pUSD balance/allowance reads (bypasses deprecated SDK endpoint)
 5. **Open-Meteo Geocoding API** — `geocoding-api.open-meteo.com` — city name → lat/lon/timezone
 6. **Open-Meteo Forecast API** — `api.open-meteo.com` — primary + 6-model ensemble forecasts (GFS, ECMWF, ICON, GEM, Meteo-France, UKMO)
+7. **Aviation Weather METAR API** — `aviationweather.gov/api/data/metar` — actual station observations (ICAO code → hourly temps). Free, no API key. Used by the verification script (`src/verify.ts`) to get the ground-truth max temperature that determines Polymarket market resolution. Reads from the same ICAO airport stations that Wunderground and NOAA NWS use for resolution — 44 Wunderground-resolved cities + 3 NOAA NWS-resolved cities (Moscow, Istanbul, Tel Aviv) all match. Hong Kong is the sole exception: Polymarket resolves via HKO HQ (`weather.gov.hk`) directly, but METAR returns VHHH (HK Intl Airport, 25km away) — the script warns and falls back to Polymarket REDEEM events for this city.
 
 ### State files (all in `state/`, gitignored, chmod 600)
 
@@ -425,9 +427,22 @@ HTTPS_PROXY=                    # Only if host is in geo-blocked region
 
 **Symptom**: BA traded 4x (lost ~$15) despite being removed from `SEED_CITIES` in commit `02cf81c`.
 
-**Root cause**: `extractCity()` falls back to Open-Meteo geocoder, which re-discoveres BA and caches it to `state/cities.json`. The cache is spread on top of seeds in `loadCitiesCache()` — the seed removal was permanently bypassed.
+**Root cause**: `extractCity()` falls back to Open-Meteo geocoder, which re-discovers BA and caches it to `state/cities.json`. The cache is spread on top of seeds in `loadCitiesCache()` — the seed removal was permanently bypassed.
 
 **Resolution**: `BLOCKED_CITIES` constant in `cities.ts` with case-insensitive `isCityBlocked()` check. Filtered from cache on load. Guarded in `extractCity()` before both seed lookup and geocoder fallback. Commit `0c45593`.
+
+### 8. Polymarket weather station verification — VERIFIED
+
+**Finding**: All 49 seed cities' ICAO station codes were cross-checked against Polymarket's actual resolution criteria (extracted from the `description` field on Gamma API market pages).
+
+**Resolution sources used by Polymarket**:
+- **44 cities**: Weather Underground `wunderground.com/history/daily/<cc>/<region>/<city>/<ICAO>` — resolves from the "Daily Observations" table at the ICAO airport station
+- **3 cities** (Moscow UUWW, Istanbul LTFM, Tel Aviv LLBG): NOAA NWS `weather.gov/wrh/timeseries?site=<ICAO>` — different web frontend but same ICAO station data
+- **1 city** (Hong Kong): Hong Kong Observatory HQ directly at `weather.gov.hk/en/cis/climat.htm` — NOT Wunderground, NOT ICAO. Resolves to 1 decimal place (e.g., 33.2°C) vs whole degrees for all other cities. The HKO HQ is at Tsim Sha Tsui (22.30°N, 114.17°E); the nearest METAR station is VHHH (HK Intl Airport, 25km away).
+
+**METAR API coverage**: All 48 non-Hong Kong stations return data from `aviationweather.gov/api/data/metar`. Hong Kong uses `metarStation: "VHHH"` (a different field from the resolution `station: "HKO"`) — the verification script warns about the mismatch and falls back to the Polymarket REDEEM event.
+
+**Ensemble forecast accuracy**: The ensemble uses `lat`/`lon` from `CityRecord` (not the `station` field), so Hong Kong's forecast is correct (HKO HQ coordinates). The `station` field is documentation only — it does not affect trading decisions.
 
 ---
 
@@ -487,10 +502,11 @@ Listed in rough priority order:
 1. **Reach 50+ post-fix trades** — evaluate hit rate against the ~79% break-even. If sustained ≥85%, scale concurrency and deposit more capital.
 2. **Scale concurrency (5→10) and bankroll** — increase `MAX_CONCURRENT_MARKETS`, `MAX_PER_REGION`, and `DAILY_LOSS_STOP` proportionally. Deposit more USDC to support the higher notional.
 3. **Thesis-break exit** — re-run the ensemble in the monitor cycle. If P(YES) has climbed significantly since entry (e.g., >25% absolute or >3× entry P(YES)), exit at market. Catches losses earlier and reduces false stop-losses.
-4. **Resting limit orders at 0.99 fallback** — when best ask > 0.99, place a passive GTC at 0.99 to catch market-sell flow (currently skipped).
-5. **Optional: contrarian trades** — re-enable YES-side bets in `tiers.ts` when the ensemble confirms an outcome. The backtested alpha lives here.
-6. **Optional: early take-profit at 0.97** — faster capital recycling at a small marginal cost.
-7. **Optional: alerting** — email/Slack on errors, balance-low, daily-P&L summary.
+4. **Intraday METAR monitoring** — fetch live METAR observations in the monitor cycle (every 15 min) to check if the observed max temperature is approaching or has crossed the bracket. Would replace the crude 18h time-based stop-loss disable with a temperature-aware disable: keep the stop active if the observed temp is near the bracket, suppress if safely outside. Catches genuine thesis breaks (like Chongqing Aug 8 where the temperature actually hit 30°C) while preventing false stops (Denver/Wuhan where temps stayed well outside).
+5. **Resting limit orders at 0.99 fallback** — when best ask > 0.99, place a passive GTC at 0.99 to catch market-sell flow (currently skipped).
+6. **Optional: contrarian trades** — re-enable YES-side bets in `tiers.ts` when the ensemble confirms an outcome. The backtested alpha lives here.
+7. **Optional: early take-profit at 0.97** — faster capital recycling at a small marginal cost.
+8. **Optional: alerting** — email/Slack on errors, balance-low, daily-P&L summary.
 
 ---
 
@@ -527,6 +543,8 @@ Listed in rough priority order:
 - **Log rotation**: Implemented. `bot.log` rotates at 10MB (one backup, via `logger.ts`). `cron-scan.log` and `cron-monitor.log` rotate at 10MB daily at 4am (via `scripts/rotate-logs.sh` and daily cron entry). Total cap per file: ~20MB.
 - **`convertUnit` vs `convertDelta`**: `convertUnit` converts absolute temperatures (includes +32 offset for C↔F). `convertDelta` converts spreads/deltas (scale-only, no offset). Using `convertUnit` on sigma inflates F-market values by +32 — always use `convertDelta` for standard deviations. `convertUnit` is correct for absolute temperatures (member values, thresholds, primary forecast).
 - **City blocklist vs seed removal**: Removing a city from `SEED_CITIES` is NOT sufficient to block it — the Open-Meteo geocoder will re-discover and cache it. Use the `BLOCKED_CITIES` constant in `cities.ts`. The blocklist is a code constant (not env-overridable) by design.
+- **METAR vs Open-Meteo archive for actuals**: The Open-Meteo archive API (`archive-api.open-meteo.com`) returns model-based data for recent dates, NOT actual station observations. For Denver Aug 4, it showed 23.6°C (74.5°F) while the actual METAR was 32.2°C (90.0°F) — a 15°F error. Always use the METAR API (`aviationweather.gov/api/data/metar`) for post-hoc verification. The METAR API reads from the same ICAO airport stations that Polymarket uses for resolution (verified for all 48 non-Hong Kong cities).
+- **Hong Kong resolution source**: Hong Kong is the ONLY city where Polymarket does NOT use Wunderground. It resolves via the Hong Kong Observatory HQ (`weather.gov.hk/en/cis/climat.htm`) directly, with 1-decimal-place precision. The `station: "HKO"` field in `cities.ts` is an agency abbreviation, not an ICAO code. The `metarStation: "VHHH"` field provides the nearest METAR station (HK Intl Airport, 25km away) — data will NOT match the resolution source. The verification script warns and falls back to the Polymarket REDEEM event for Hong Kong trades. The ensemble forecast is unaffected (uses lat/lon, not the station field).
 
 ---
 
@@ -542,6 +560,7 @@ Listed in rough priority order:
 - **Open-Meteo docs**: https://open-meteo.com/en/docs
 - **Open-Meteo geocoding**: https://open-meteo.com/en/docs/geocoding-api
 - **Open-Meteo archive**: https://open-meteo.com/en/docs/historical-weather-api
+- **Aviation Weather METAR API**: https://aviationweather.gov/data/api (free, no key — used by `src/verify.ts` for actual station observations)
 
 ---
 
