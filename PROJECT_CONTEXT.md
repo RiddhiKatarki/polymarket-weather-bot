@@ -136,8 +136,8 @@ A qualifying market triggers a BUY NO intent when ALL of these hold (in `decideN
 For each open position, evaluated every 15 minutes in order:
 
 1. **Reconcile** — check Gamma for resolved markets; auto-detect and record P&L for closed positions.
-2. **Take-profit** — if best BID ≥ `TAKE_PROFIT_PRICE` (default 0.99) → FAK market sell all shares. Records realized P&L in `state/exits.json`.
-3. **Stop-loss** — if best BID ≤ `STOP_LOSS_PRICE` (default 0.50, VM runs 0.60) → FAK market sell. Caps maximum realized loss. Records reason `"stop_loss"` in exits.
+2. **Take-profit** — if best BID ≥ `TAKE_PROFIT_PRICE` (default 0.99) → FAK market sell all shares. **Always active**, even within the stop-loss disable window. Records realized P&L in `state/exits.json`.
+3. **Stop-loss** — if best BID ≤ `STOP_LOSS_PRICE` (default 0.50, VM runs 0.60) → FAK market sell. Caps maximum realized loss. Records reason `"stop_loss"` in exits. **Suppressed within `STOP_LOSS_DISABLE_HOURS` (default 18h) of local resolution** — near resolution, intraday order book volatility causes false stops on positions where the weather thesis is still intact (Denver Aug 4 at T-8h, Chongqing Aug 8 at T-13h — both NO outcomes won at resolution). The disable check is timezone-aware via `CityRecord.timezone`, falling back to UTC end-of-day for unknown cities. Take-profit remains active during the disable window.
 4. **Defensive guard** — if bestBid < 0.05 while entry ≥ 0.50, skip exit triggers and log a WARN ALERT (catches corrupt book data).
 
 Both take-profit and stop-loss use a shared `attemptExit()` helper that correctly handles partial FAK fills: records an exit for the filled portion and shrinks the position to the remaining shares so `MAX_CONCURRENT_MARKETS` stays accurate.
@@ -158,6 +158,7 @@ Both take-profit and stop-loss use a shared `attemptExit()` helper that correctl
 | `MAX_SLIPPAGE` | 0.02 | **0.10** (VM) | Reject fills worse than intended (VM runs looser) |
 | `TAKE_PROFIT_PRICE` | 0.99 | 0.99 | Exit when NO bid reaches this |
 | `STOP_LOSS_PRICE` | 0.50 | **0.60** (VM) | Exit when NO bid drops to this |
+| `STOP_LOSS_DISABLE_HOURS` | 18 | 18 | Suppress stop-loss within this many hours of local resolution |
 | `MIN_BALANCE_USD` | 5 | 5 | Skip BUY cycle if balance below |
 | `MAX_HOURS_TO_RESOLUTION` | 72 | 72 | Skip markets resolving too far out |
 | `MODEL_ERROR_MARGIN_C` | 2.5 | 2.5 | Systematic model error margin (Gaussian bias term) |
@@ -272,6 +273,7 @@ MAX_PRICE=0.99
 MIN_ORDER_SIZE=5
 MAX_SLIPPAGE=0.10               # VM runs 0.10 (code default 0.02)
 STOP_LOSS_PRICE=0.60            # VM runs 0.60 (code default 0.50)
+STOP_LOSS_DISABLE_HOURS=18      # Suppress stop-loss within this many hours of resolution
 
 DRY_RUN=true                    # MUST flip to false to trade live
 
@@ -366,6 +368,12 @@ HTTPS_PROXY=                    # Only if host is in geo-blocked region
 **Decision**: Use `convertDelta()` (scale-only, no +32 offset) for sigma/std/spreads. Use `convertUnit()` (with +32) only for absolute temperatures.
 
 **Rationale**: `convertUnit` adds +32 when converting C→F, which is correct for absolute temperatures but wrong for spreads. Using it on sigma inflated the value from ~5.9°F to 37.9°F for Fahrenheit markets, making every bracket look equally unlikely (~1% P(YES) regardless of position). Fixed in commit `603936f`.
+
+### 14. Stop-loss disable within 18h of resolution
+
+**Decision**: Suppress the stop-loss when `hoursToLocalResolution < STOP_LOSS_DISABLE_HOURS` (default 18h). Take-profit remains active during the window.
+
+**Rationale**: Two false stop-losses (Denver Aug 4 at T-8h, Chongqing Aug 8 at T-13h) killed correct positions where the weather thesis was intact and NO ultimately won. Both were caused by intraday order book volatility as live temperature readings pushed bids through stop-loss territory. The 18h window covers both observed incidents with margin. Timezone-aware via `CityRecord.timezone`; falls back to UTC for unknown cities. The 8% C-market threshold already filters most genuine losses at entry, so the residual risk of a thesis break in the last 18h is small (~1-2% of trades).
 
 ---
 
@@ -588,4 +596,4 @@ Listed in rough priority order:
 
 ---
 
-*Last updated: 2026-08-01. Update this file whenever significant decisions change or new gotchas surface.*
+*Last updated: 2026-08-08. Update this file whenever significant decisions change or new gotchas surface.*

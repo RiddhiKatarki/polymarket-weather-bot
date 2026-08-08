@@ -20,11 +20,69 @@ import {
 } from "./lib/polymarket-client.js";
 import { shouldStopLoss, shouldTakeProfit } from "./lib/tiers.js";
 import { getBestBid } from "./lib/risk.js";
+import { lookupCity } from "./lib/cities.js";
 import { reconcilePositions } from "./lib/reconcile.js";
 import { syncPositions } from "./lib/sync.js";
 
 function genCycleId(): string {
   return crypto.randomBytes(4).toString("hex");
+}
+
+/**
+ * Returns the UTC offset (in milliseconds) for `timezone` at the given date.
+ * Uses Intl.DateTimeFormat (built-in, no external library). Positive offset
+ * means the timezone is ahead of UTC (e.g., Asia/Shanghai = +8h = +28800000ms).
+ *
+ * Example: timezone="America/Denver", dateStr="2026-08-04" → -21600000 (-6h)
+ */
+function getTzOffsetMs(timezone: string, dateStr: string): number {
+  // Pick a representative instant: noon UTC on the target date.
+  const instant = new Date(`${dateStr}T12:00:00Z`);
+  // Format that same instant in the target timezone to extract local Y/M/D/H/M.
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const parts = fmt.formatToParts(instant);
+  const get = (type: string): number => {
+    const p = parts.find((p) => p.type === type);
+    return p ? Number(p.value) : 0;
+  };
+  // Construct the local-time Date, then compare its UTC value to the original instant.
+  // The difference is the timezone's offset.
+  const localAsUtc = Date.UTC(
+    get("year"),
+    get("month") - 1,
+    get("day"),
+    get("hour"),
+    get("minute"),
+  );
+  return localAsUtc - instant.getTime();
+}
+
+/**
+ * Compute hours from `now` to market resolution (end of `targetDate` in local
+ * timezone). Weather markets resolve at end-of-day LOCAL time, not UTC.
+ *
+ * - If `timezone` is provided (from CityRecord), the computation is exact.
+ * - If `timezone` is undefined (unknown city), falls back to UTC end-of-day.
+ *   The fallback error is the timezone offset: 0h for UTC cities, up to ±9h
+ *   for extreme Asian/US cities. Acceptable for the rare unknown-city case.
+ */
+function hoursToLocalResolution(now: Date, targetDate: string, timezone?: string): number {
+  // Market resolves at end of targetDate in LOCAL timezone.
+  // Start from the naive UTC end-of-day, then subtract the timezone offset
+  // to get the actual UTC instant of local midnight.
+  // (offset is local-ahead-of-UTC, so local-midnight happens offsetMs earlier in UTC)
+  const targetEndOfDayUtcMs = new Date(`${targetDate}T23:59:59Z`).getTime();
+  const offsetMs = timezone ? getTzOffsetMs(timezone, targetDate) : 0;
+  const resolutionUtcMs = targetEndOfDayUtcMs - offsetMs;
+  return (resolutionUtcMs - now.getTime()) / (1000 * 60 * 60);
 }
 
 /**
@@ -341,9 +399,14 @@ async function runMonitor(): Promise<void> {
     });
 
     // ── Exit triggers (checked in order: TP first, then SL) ───────────────
-    // Take-profit: NO bid >= takeProfitPrice (default 0.99)
-    // Stop-loss:   NO bid <= stopLossPrice   (default 0.50)
-    // Both use the shared attemptExit() helper which handles partial FAK fills.
+    // Take-profit: NO bid >= takeProfitPrice (default 0.99) — ALWAYS active.
+    //   Even within the stop-loss disable window, TP fires. If the market is
+    //   offering full value, take it and recycle capital.
+    // Stop-loss:   NO bid <= stopLossPrice   (default 0.50) — SUPPRESSED within
+    //   stopLossDisableHours (default 18h) of local resolution. Near resolution,
+    //   intraday order book volatility causes false stops on positions where the
+    //   weather thesis is still intact (Denver Aug 4 at T-8h, Chongqing Aug 8
+    //   at T-13h — both NO outcomes won at resolution).
     let trigger: "take_profit" | "stop_loss" | null = null;
     if (shouldTakeProfit(bestBid, config.strategy.takeProfitPrice)) {
       trigger = "take_profit";
@@ -351,6 +414,25 @@ async function runMonitor(): Promise<void> {
         tokenId: pos.tokenId, bestBid, threshold: config.strategy.takeProfitPrice,
       });
     } else if (shouldStopLoss(bestBid, config.risk.stopLossPrice)) {
+      // Check the disable window before firing the stop-loss.
+      const disableHours = config.risk.stopLossDisableHours;
+      if (disableHours > 0) {
+        const cityRecord = lookupCity(pos.city);
+        const tz = cityRecord?.timezone;
+        const hrs = hoursToLocalResolution(new Date(), pos.targetDate, tz);
+        if (hrs < disableHours) {
+          cycleLog(cycleId, `STOP-LOSS SUPPRESSED — within ${disableHours}h of resolution`, {
+            tokenId: pos.tokenId,
+            hoursToResolution: hrs.toFixed(1),
+            timezone: tz ?? "UTC fallback",
+            bestBid,
+            stopLossPrice: config.risk.stopLossPrice,
+            entry: pos.entryPrice,
+          });
+          remaining.push(pos);
+          continue;
+        }
+      }
       trigger = "stop_loss";
       cycleLog(cycleId, `STOP-LOSS trigger`, {
         tokenId: pos.tokenId, bestBid, threshold: config.risk.stopLossPrice,

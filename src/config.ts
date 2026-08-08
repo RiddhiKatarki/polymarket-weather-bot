@@ -71,6 +71,14 @@ export interface Config {
       // Mirror of takeProfitPrice. Default 0.50 = coin-flip threshold (once
       // the market says YES is >=50% likely, the original <=10% thesis is broken).
       stopLossPrice: number;
+      // Suppress the stop-loss within this many hours of market resolution.
+      // Near resolution, intraday order book volatility causes false stops on
+      // positions where the weather thesis is still intact. Denver (Aug 4) was
+      // falsely stopped at T-8h; Chongqing (Aug 8) at T-13h. Both NO outcomes
+      // won at resolution. The 18h default covers both with margin. Set to 0
+      // to disable the feature entirely. Timezone-aware via CityRecord.timezone;
+      // falls back to UTC end-of-day for unknown cities.
+      stopLossDisableHours: number;
     };
   dryRun: boolean;
 }
@@ -119,6 +127,7 @@ export function loadConfig(opts: { allowPartial?: boolean } = {}): Config {
       minOrderSize: num("MIN_ORDER_SIZE", 5),
       maxSlippage: num("MAX_SLIPPAGE", 0.02),
       stopLossPrice: num("STOP_LOSS_PRICE", 0.50),
+      stopLossDisableHours: num("STOP_LOSS_DISABLE_HOURS", 18),
     },
     dryRun: bool("DRY_RUN", true),
   };
